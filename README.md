@@ -9,6 +9,8 @@
 It reads your diff, sends each changed file to an AI model, and prints real problems
 (bugs, security holes, crashes) with exact line numbers and a concrete fix.
 
+- **Understands your project:** sends the model the definitions of the functions, classes and constants your changes use, so it catches bugs that span files ([see below](#project-aware-context)).
+- **Fixes what it finds:** `--fix` proposes each fix as a diff and applies the ones you accept.
 - **Free:** Gemini's free tier by default, or a fully local model with [Ollama](https://ollama.com).
 - **Zero dependencies:** pure Python standard library (3.10+).
 - **Resilient:** when a model is busy, rate-limited or retired, it retries and steps down to the next-best free model automatically.
@@ -127,6 +129,40 @@ Safety rails, because a model is editing your files:
 
 Undo anything with `git checkout -p` or `git restore`.
 
+### Project-aware context
+
+A diff alone often hides the bug. Say you add this to `shop/checkout.py`:
+
+```python
+async def checkout(order):
+    total_eur = sum(item.price_eur * item.qty for item in order.items)
+    charge(order.customer_id, total_eur)
+    send_receipt(order.customer_id, total_eur)
+```
+
+...while `billing/payments.py` (unchanged, so not in the diff) says:
+
+```python
+def charge(amount_cents: int, customer_id: str, *, idempotency_key: str) -> bool:
+    """amount_cents: amount in euro CENTS. Returns False if the card was declined."""
+
+async def send_receipt(customer_id: str, amount_cents: int) -> None:
+```
+
+Real Gemini reviews of that change:
+
+| | Findings |
+|---|---|
+| `--no-context` | 1 finding, and a **wrong** one: it guessed `charge` is async and suggested `await charge(...)`, which would break the code. |
+| default (+2 related definitions) | **All 5 real bugs**: arguments swapped, euros passed where cents are expected, required `idempotency_key` missing (a `TypeError`), declined card ignored, and `send_receipt` not awaited and also given euros. |
+
+How it works: aireview indexes the definitions in every tracked source file (`git ls-files`), finds the names the
+added lines call or mention, and adds their definitions to the request. Python definitions are extracted exactly
+with `ast` (classes as an outline of their method signatures); JavaScript, TypeScript, Go, Rust, Java, C# and C/C++
+use brace matching. Names defined in many places (like `get`) are skipped as too generic, and everything fits a
+budget (`--context-chars`, default 8000 characters, 2000 for Ollama). Turn it off with `--no-context`.
+It also runs in the GitHub pull-request reviewer.
+
 ### As a pre-commit hook
 
 Create `.git/hooks/pre-commit`:
@@ -178,15 +214,16 @@ Pull requests from forks are skipped because GitHub doesn't give them access to 
 1. `git diff` gets your changes. Lock files, images and minified files are skipped.
 2. Each file's diff is rewritten with a new-file line number on every line, so the model can point at exact lines.
 3. Big files are split into chunks that fit the model's context.
-4. The model must answer in a fixed JSON shape. Broken JSON is retried once, and a finding that points at a line the model was never shown loses its line number rather than showing a wrong one.
-5. Busy (503), rate-limited (429), timed-out and retired (404) models are retried, then replaced by the next model in the chain.
-6. Findings are deduplicated, sorted by severity and printed.
+4. The definitions of the functions, classes and constants the added lines use are looked up across the project and sent along as read-only context.
+5. The model must answer in a fixed JSON shape. Broken JSON is retried once, and a finding that points at a line the model was never shown loses its line number rather than showing a wrong one.
+6. Busy (503), rate-limited (429), timed-out and retired (404) models are retried, then replaced by the next model in the chain.
+7. Findings are deduplicated, sorted by severity and printed.
 
 ## Roadmap
 
 - [x] GitHub Action that posts inline review comments on pull requests
 - [x] `--fix`: apply suggested fixes interactively
-- [ ] Project-aware context (pull in definitions the diff depends on)
+- [x] Project-aware context (pull in definitions the diff depends on)
 - [ ] `.aireview.toml` for team-specific rules
 - [ ] Benchmark suite measuring catch rate and false alarms per model
 - [ ] Parallel reviews, caching, SARIF and HTML reports

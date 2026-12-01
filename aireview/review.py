@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass, asdict
 from typing import Callable
 
-from .backends import Backend, BackendError
+from .backends import Backend
 from .diff import Chunk
 
 SEVERITIES = ("high", "medium", "low")
@@ -23,6 +23,12 @@ unsafe input), resource leaks, race conditions, serious performance problems,
 and misleading names or code that will clearly cause mistakes.
 Do NOT report: formatting, style preferences, missing comments, or praise.
 If there are no real problems, return an empty list. Do not invent issues.
+
+You may also be given RELATED CODE from elsewhere in the project: the definitions of
+functions, classes and constants the changed lines use. Use it to check that the changed
+lines use them correctly: argument order and count, units (e.g. cents vs dollars), types,
+return values that must be checked, async functions that must be awaited, exceptions they
+raise. Never report problems located inside the related code itself.
 
 Respond with JSON only, in exactly this shape:
 {"findings": [{"line": <number of the added line>,
@@ -48,8 +54,12 @@ class Finding:
         return asdict(self)
 
 
-def build_user_prompt(chunk: Chunk) -> str:
-    return f"File: {chunk.path}\n\n```diff\n{chunk.text}\n```"
+def build_user_prompt(chunk: Chunk, context: str = "") -> str:
+    prompt = f"File: {chunk.path}\n\n```diff\n{chunk.text}\n```"
+    if context:
+        prompt += ("\n\nRELATED CODE from elsewhere in the project (read-only context; "
+                   "report nothing inside it):\n```\n" + context + "\n```")
+    return prompt
 
 
 def extract_json(text: str):
@@ -116,23 +126,23 @@ class ReviewResult:
 
 
 def review_chunks(chunks: list[Chunk], backend: Backend,
-                  on_progress: Callable[[int, int, Chunk], None] | None = None) -> ReviewResult:
+                  on_progress: Callable[[int, int, Chunk, int], None] | None = None,
+                  context_for: Callable[[Chunk], tuple[str, int]] | None = None) -> ReviewResult:
+    """Review each chunk. `context_for(chunk)` may return (related code, number of definitions)."""
     findings: list[Finding] = []
     errors: list[str] = []
     for i, chunk in enumerate(chunks, 1):
+        context, n_related = context_for(chunk) if context_for else ("", 0)
         if on_progress:
-            on_progress(i, len(chunks), chunk)
-        reply = None
+            on_progress(i, len(chunks), chunk, n_related)
+        prompt = build_user_prompt(chunk, context)
         for attempt in range(2):  # small models sometimes return broken JSON: retry once
             try:
-                reply = backend.complete(SYSTEM_PROMPT, build_user_prompt(chunk))
-                findings += normalize(extract_json(reply), chunk)
+                findings += normalize(extract_json(backend.complete(SYSTEM_PROMPT, prompt)), chunk)
                 break
             except ValueError:
                 if attempt == 1:
                     errors.append(f"{chunk.path}: model did not return valid JSON")
-            except BackendError:
-                raise
     seen = set()
     unique = []
     for f in findings:

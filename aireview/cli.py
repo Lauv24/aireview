@@ -123,6 +123,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fix", action="store_true",
                    help="after the review, propose a fix for each finding as a diff and apply the ones you accept")
     p.add_argument("-y", "--yes", action="store_true", help="with --fix: apply every proposed fix without asking")
+    p.add_argument("--no-context", action="store_true",
+                   help="don't send definitions of the functions/classes the changes use (project-aware context)")
+    p.add_argument("--context-chars", type=int, default=None, metavar="N",
+                   help="max characters of related code per request (default: 2000 for ollama, 8000 otherwise)")
     p.add_argument("--timeout", type=float, default=None, metavar="SECONDS",
                    help="seconds to wait for each model response (default: 60, 90 for the last Gemini fallback)")
     p.add_argument("-C", dest="cwd", default=None, help="run as if started in this directory")
@@ -188,13 +192,25 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     backend.timeout = args.timeout
 
-    def progress(i, n, chunk):
+    context_for = None
+    if not args.no_context:
+        from .context import ProjectIndex, build_context
+        from .diff import run_git
+        try:
+            index = ProjectIndex(run_git(["rev-parse", "--show-toplevel"], args.cwd).strip())
+            budget = args.context_chars or (2000 if args.backend == "ollama" else 8000)
+            context_for = lambda chunk: build_context(chunk, index, budget)  # noqa: E731
+        except GitError as e:
+            print(err("2", f"note: project context unavailable ({e})"), file=sys.stderr)
+
+    def progress(i, n, chunk, n_related=0):
         if not args.json:
-            print(err("2", f"[{i}/{n}] reviewing {chunk.path} with {backend.name}:{backend.model} ..."), file=sys.stderr)
+            extra = f" (+{n_related} related definition{'s' if n_related != 1 else ''})" if n_related else ""
+            print(err("2", f"[{i}/{n}] reviewing {chunk.path}{extra} with {backend.name}:{backend.model} ..."), file=sys.stderr)
 
     start = time.time()
     try:
-        result = review_chunks(chunks, backend, progress)
+        result = review_chunks(chunks, backend, progress, context_for)
     except BackendError as e:
         print(err("31", f"error: {e}"), file=sys.stderr)
         return 2
