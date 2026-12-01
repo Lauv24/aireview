@@ -13,6 +13,8 @@ It reads your diff, sends each changed file to an AI model, and prints real prob
 - **Zero dependencies:** pure Python standard library (3.10+).
 - **Resilient:** when a model is busy, rate-limited or retired, it retries and steps down to the next-best free model automatically.
 - **Fits your workflow:** review before commit, review a branch, or block merges in CI with `--fail-on`.
+- **Reviews pull requests:** a GitHub Action posts comments on the exact changed lines.
+  👉 **[See it on a live pull request](https://github.com/Lauv24/aireview/pull/2)**: 6 planted bugs, 5 flagged on the right lines.
 
 ## Real output
 
