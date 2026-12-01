@@ -62,9 +62,10 @@ pip install -e .
 |---|---|---|---|
 | `gemini` (default when a key is set) | free key from https://aistudio.google.com/apikey, then set `GEMINI_API_KEY` | very good | code is sent to Google |
 | `freellmapi` | run [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi) (desktop app or server), copy its API key, then set `FREELLMAPI_KEY` | good; picks from hundreds of pooled free models | code goes to whichever provider answers |
+| `omniroute` | run [OmniRoute](https://github.com/cheaper-inference/OmniRoute), connect providers, create a key under Endpoints, then set `OMNIROUTE_API_KEY` | good; uses its `auto/best-coding` route over your connected providers | code goes to the providers you connected |
 | `ollama` | install Ollama, then `ollama pull qwen2.5-coder:3b` | fair on small models | code never leaves your machine |
 | `groq` | free key from https://console.groq.com/keys, then set `GROQ_API_KEY` | good, very fast | code is sent to Groq |
-| `openai` | any OpenAI-compatible server ([OmniRoute](https://github.com/cheaper-inference/OmniRoute), OpenRouter, LM Studio ...): set `OPENAI_BASE_URL` (and `OPENAI_API_KEY` if needed) | depends on the server | depends on the server |
+| `openai` | any OpenAI-compatible server (OpenRouter, LM Studio, vLLM ...): set `OPENAI_BASE_URL` (and `OPENAI_API_KEY` if needed) | depends on the server | depends on the server |
 
 On Windows: `setx GEMINI_API_KEY "your-key"`, then open a new terminal.
 On macOS/Linux: `export GEMINI_API_KEY="your-key"`, added to your shell profile.
@@ -75,11 +76,17 @@ and sticks with the first one that answers. Pro models have no free quota, so th
 
 **Fallback chains.** List several backends, comma-separated: `-b gemini,freellmapi` uses Gemini, and when
 Gemini fails (every model busy, out of quota, no key) it switches to FreeLLMAPI and stays there for the rest
-of the run. With both `GEMINI_API_KEY` and `FREELLMAPI_KEY` set, that chain is the default.
+of the run. By default the chain is every backend you have a key for, in the order
+gemini → freellmapi → omniroute.
 
 **FreeLLMAPI** pools the free tiers of many providers behind one local address and works without any provider
 sign-ups; adding your own provider keys in its dashboard adds capacity. aireview finds the desktop app's port
 (31415) by itself; for the server install it uses `http://localhost:3001/v1`, or set `FREELLMAPI_URL`.
+
+**OmniRoute** runs at `http://127.0.0.1:20128/v1` (or set `OMNIROUTE_URL`). Connect providers with official API keys:
+in this version, Gemini chat is the `gemini` provider (`omniroute providers add gemini --credential-env GEMINI_API_KEY`),
+not `google`, which only offers text-to-speech. Out of the box OmniRoute listens on every network interface
+with no key required, so set `OMNIROUTE_SERVER_HOST=127.0.0.1` and `REQUIRE_API_KEY=true` in its `.env`.
 
 Use `-b <name>` or the `AIREVIEW_BACKEND` variable to choose, and `-m <model>` / `AIREVIEW_MODEL` to pin one model
 (in a chain, it applies to the first backend).

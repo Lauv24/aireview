@@ -208,7 +208,7 @@ class OmniRouteBackend(OpenAICompatBackend):
     free providers, with built-in prompt compression."""
 
     name = "omniroute"
-    default_model = "auto"
+    default_model = "auto/best-coding"   # OmniRoute's coding route across your connected providers
     url_env = "OMNIROUTE_URL"
     default_url = "http://127.0.0.1:20128/v1"
     key_env = "OMNIROUTE_API_KEY"   # the same variable OmniRoute's own CLI reads
