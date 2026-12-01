@@ -118,7 +118,7 @@ class GeminiFallbackTests(unittest.TestCase):
         b = GeminiBackend(model)
         tried = []
 
-        def fake_call(m, system, user, waits):
+        def fake_call(m, system, user, waits, timeout=90):
             tried.append(m)
             result = outcomes.get(m, "ok")
             if isinstance(result, int):
