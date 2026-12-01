@@ -61,8 +61,10 @@ pip install -e .
 | Backend | Setup | Quality | Privacy |
 |---|---|---|---|
 | `gemini` (default when a key is set) | free key from https://aistudio.google.com/apikey, then set `GEMINI_API_KEY` | very good | code is sent to Google |
+| `freellmapi` | run [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi) (desktop app or server), copy its API key, then set `FREELLMAPI_KEY` | good; picks from hundreds of pooled free models | code goes to whichever provider answers |
 | `ollama` | install Ollama, then `ollama pull qwen2.5-coder:3b` | fair on small models | code never leaves your machine |
 | `groq` | free key from https://console.groq.com/keys, then set `GROQ_API_KEY` | good, very fast | code is sent to Groq |
+| `openai` | any OpenAI-compatible server ([OmniRoute](https://github.com/cheaper-inference/OmniRoute), OpenRouter, LM Studio ...): set `OPENAI_BASE_URL` (and `OPENAI_API_KEY` if needed) | depends on the server | depends on the server |
 
 On Windows: `setx GEMINI_API_KEY "your-key"`, then open a new terminal.
 On macOS/Linux: `export GEMINI_API_KEY="your-key"`, added to your shell profile.
@@ -71,7 +73,16 @@ With Gemini and no `--model`, aireview walks a ranked chain of free-tier models,
 (`gemini-3.8-flash` → `3.7-flash` → `3.5-flash` → `flash-latest` → `3.5-flash-lite` → `flash-lite-latest`),
 and sticks with the first one that answers. Pro models have no free quota, so they aren't in the chain.
 
-Use `-b ollama` / `-b groq` or the `AIREVIEW_BACKEND` variable to switch, and `-m <model>` / `AIREVIEW_MODEL` to pin one model.
+**Fallback chains.** List several backends, comma-separated: `-b gemini,freellmapi` uses Gemini, and when
+Gemini fails (every model busy, out of quota, no key) it switches to FreeLLMAPI and stays there for the rest
+of the run. With both `GEMINI_API_KEY` and `FREELLMAPI_KEY` set, that chain is the default.
+
+**FreeLLMAPI** pools the free tiers of many providers behind one local address and works without any provider
+sign-ups; adding your own provider keys in its dashboard adds capacity. aireview finds the desktop app's port
+(31415) by itself; for the server install it uses `http://localhost:3001/v1`, or set `FREELLMAPI_URL`.
+
+Use `-b <name>` or the `AIREVIEW_BACKEND` variable to choose, and `-m <model>` / `AIREVIEW_MODEL` to pin one model
+(in a chain, it applies to the first backend).
 Don't send code containing real secrets to a cloud model; use Ollama for that.
 
 Check your setup at any time:

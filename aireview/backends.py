@@ -183,11 +183,36 @@ class FreeLLMAPIBackend(OpenAICompatBackend):
     name = "freellmapi"
     default_model = "auto"
     url_env = "FREELLMAPI_URL"
-    default_url = "http://localhost:3001/v1"
+    default_url = "http://localhost:3001/v1"   # the server / Docker install
     key_env = "FREELLMAPI_KEY"
     key_required = True
-    key_help = "Copy the unified key (starts with freellmapi-) from the app's Keys page."
+    key_help = "In the FreeLLMAPI dashboard click 'Copy API key', then: setx FREELLMAPI_KEY \"<key>\""
     not_running_help = "Is FreeLLMAPI running? Start the desktop app (it lives in the system tray)."
+
+    def base_url(self) -> str:
+        """$FREELLMAPI_URL, else the desktop app's port from its config file, else :3001."""
+        if os.environ.get(self.url_env):
+            return super().base_url()
+        port = _desktop_port()
+        return f"http://127.0.0.1:{port}/v1" if port else self.default_url
+
+
+def _desktop_port() -> int | None:
+    """The FreeLLMAPI desktop app stores its port in its config.json (31415 by default)."""
+    candidates = [
+        os.path.join(os.environ.get("APPDATA", ""), "FreeLLMAPI", "config.json"),
+        os.path.expanduser("~/Library/Application Support/FreeLLMAPI/config.json"),
+        os.path.expanduser("~/.config/FreeLLMAPI/config.json"),
+    ]
+    for path in candidates:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                port = json.load(fh).get("port")
+            if isinstance(port, int):
+                return port
+        except (OSError, ValueError, AttributeError):
+            continue
+    return None
 
 
 class GroqBackend(OpenAICompatBackend):

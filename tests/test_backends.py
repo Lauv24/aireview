@@ -79,6 +79,17 @@ class OpenAICompatTests(unittest.TestCase):
             with self.assertRaisesRegex(BackendError, "Is FreeLLMAPI running"):
                 FreeLLMAPIBackend().complete("s", "u")
 
+    def test_desktop_port_is_detected(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as appdata:
+            os.makedirs(os.path.join(appdata, "FreeLLMAPI"))
+            with open(os.path.join(appdata, "FreeLLMAPI", "config.json"), "w") as fh:
+                json.dump({"port": 31415}, fh)
+            with self.env(APPDATA=appdata, FREELLMAPI_URL=""):
+                self.assertEqual(FreeLLMAPIBackend().base_url(), "http://127.0.0.1:31415/v1")
+            with self.env(APPDATA=appdata, FREELLMAPI_URL="http://example:9/v1"):
+                self.assertEqual(FreeLLMAPIBackend().base_url(), "http://example:9/v1")
+
     def test_generic_openai_needs_url(self):
         with self.env(OPENAI_BASE_URL=""):
             with self.assertRaisesRegex(BackendError, "OPENAI_BASE_URL is not set"):
