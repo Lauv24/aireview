@@ -47,11 +47,11 @@ Running it again on the same changes takes 0.0 s: every result comes from the ca
 ## Install
 
 ```
-pip install aireview-cli
+pip install git+https://github.com/Lauv24/aireview
 ```
 
-The command is `aireview`. (The PyPI name `aireview` belongs to an unrelated project.)
-From source: `git clone https://github.com/Lauv24/aireview && cd aireview && pip install -e .`
+The command is `aireview`. Pin a release with `pip install git+https://github.com/Lauv24/aireview@v2.0.0`.
+To work on it: `git clone https://github.com/Lauv24/aireview && cd aireview && pip install -e .`
 
 ## Set up a model (free)
 
@@ -265,7 +265,7 @@ aireview bench --markdown results.md   # append a results row
 python -m unittest discover -s tests -v
 ```
 
-Releases are published to PyPI by `.github/workflows/publish.yml` using trusted publishing (no stored tokens).
+CI builds the package and checks it installs (with the benchmark cases) on every push.
 
 ## License
 

@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "aireview-cli"
+name = "aireview"
 version = "2.0.0"
 description = "Free AI code review for your git changes: terminal, pull requests, fixes, team rules and benchmarks. Gemini, FreeLLMAPI, OmniRoute or Ollama."
 readme = "README.md"
