@@ -45,7 +45,9 @@ def load_pr_context(event_path: str | None = None, repo: str | None = None) -> P
 
 
 def finding_key(f: Finding) -> str:
-    raw = f"{f.file}|{f.line}|{f.title.strip().lower()}"
+    """Identity of a finding across runs. Models reword titles from run to run, so a
+    finding on a line is keyed by file and line only (one aireview comment per line)."""
+    raw = f"{f.file}|{f.line}" if f.line else f"{f.file}|?|{f.title.strip().lower()}"
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
 

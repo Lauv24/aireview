@@ -73,6 +73,12 @@ class GitHubTests(unittest.TestCase):
         self.assertEqual(report, {"posted": 1, "skipped": 1, "inline": 1})
         self.assertEqual(len(gh.posts[0][1]["comments"]), 1)
 
+    def test_reworded_finding_on_same_line_is_not_reposted(self):
+        gh = FakeGitHub(existing=[format_comment(F(3, "medium", "Hardcoded secret in source code"))])
+        report = gh.post_review(CTX, [F(3, "high", "Hardcoded credential in source code")], "m")
+        self.assertEqual(report["posted"], 0)
+        self.assertEqual(gh.posts, [])
+
     def test_nothing_new_posts_nothing(self):
         gh = FakeGitHub(existing=[format_comment(F(3))])
         self.assertEqual(gh.post_review(CTX, [F(3)], "m")["posted"], 0)
