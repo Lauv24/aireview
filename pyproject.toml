@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aireview"
+version = "0.1.0"
+description = "Free AI code review for your git changes, in the terminal (Ollama, Gemini or Groq)."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+dependencies = []
+
+[project.scripts]
+aireview = "aireview.cli:main"
+
+[tool.setuptools]
+packages = ["aireview"]

@@ -1,0 +1,193 @@
+"""Command line entry point: `aireview`."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import textwrap
+import time
+
+from . import __version__
+from .backends import BACKENDS, BackendError, default_backend, make_backend
+from .diff import GitError, get_diff, parse_diff, to_chunks
+from .review import SEVERITIES, review_chunks
+
+# ---------- terminal colours ----------
+
+def _use_color(stream) -> bool:
+    if os.environ.get("NO_COLOR") or not hasattr(stream, "isatty") or not stream.isatty():
+        return False
+    if os.name == "nt":
+        os.system("")  # turns on ANSI escape handling in Windows consoles
+    return True
+
+
+class Style:
+    def __init__(self, on: bool):
+        self.on = on
+
+    def __call__(self, code: str, text: str) -> str:
+        return f"\033[{code}m{text}\033[0m" if self.on else text
+
+
+SEV_STYLE = {"high": "1;31", "medium": "1;33", "low": "1;36"}
+SEV_ICON = {"high": "x", "medium": "!", "low": "i"}
+
+
+def print_report(result, s: Style, elapsed: float) -> None:
+    out = sys.stdout
+    if not result.findings:
+        out.write(s("1;32", "No problems found.") + f"  ({result.chunks} chunk(s), {elapsed:.1f}s)\n")
+    current = None
+    for f in result.findings:
+        if f.file != current:
+            current = f.file
+            out.write("\n" + s("1;4", f.file) + "\n")
+        loc = f"line {f.line}" if f.line else "line ?"
+        tag = s(SEV_STYLE[f.severity], f"[{SEV_ICON[f.severity]} {f.severity.upper()}]")
+        out.write(f"  {tag} {s('2', loc)}  {s('1', f.title)}\n")
+        for para, label in ((f.explanation, ""), (f.suggestion, "Fix: ")):
+            if para:
+                body = textwrap.indent(textwrap.fill(label + para, width=88, replace_whitespace=False), "      ") \
+                    if "\n" not in para else textwrap.indent(label + para, "      ")
+                out.write((s("32", body) if label else body) + "\n")
+    for e in result.errors:
+        out.write(s("2", f"\nwarning: {e}") + "\n")
+    if result.findings:
+        counts = {sev: sum(1 for f in result.findings if f.severity == sev) for sev in SEVERITIES}
+        summary = ", ".join(s(SEV_STYLE[k], f"{v} {k}") for k, v in counts.items() if v)
+        out.write(f"\n{len(result.findings)} finding(s): {summary}  ({result.chunks} chunk(s), {elapsed:.1f}s)\n")
+
+
+# ---------- commands ----------
+
+def cmd_doctor(args) -> int:
+    s = Style(_use_color(sys.stdout))
+    ok = True
+    try:
+        get_diff("working", cwd=args.cwd)
+        print(s("32", "ok  ") + "inside a git repository")
+    except GitError as e:
+        print(s("33", "--  ") + f"git: {e}")
+    for name in BACKENDS:
+        b = make_backend(name, args.model if name == args.backend else None)
+        try:
+            msg = b.check()
+            print(s("32", "ok  ") + f"{name}: {msg}")
+        except BackendError as e:
+            mark = s("31", "x   ") if name == args.backend else s("2", "--  ")
+            ok = ok and name != args.backend
+            print(mark + f"{name}: {e}")
+    print(f"\nselected backend: {args.backend}" + (" (ready)" if ok else " (NOT ready)"))
+    return 0 if ok else 2
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="aireview",
+        description="Free AI code review for your git changes, in the terminal.",
+        epilog=textwrap.dedent("""\
+            examples:
+              aireview                      review all uncommitted changes
+              aireview --staged             review only staged changes (good before commit)
+              aireview --base main          review your branch against main
+              aireview --commit HEAD        review the last commit
+              aireview -b gemini            use the Gemini free tier instead of Ollama
+              aireview doctor               check that everything is set up
+            """),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("paths", nargs="*", help="only review these files or folders")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--staged", action="store_true", help="review staged changes only")
+    g.add_argument("--base", metavar="REF", help="review the current branch against REF (e.g. main)")
+    g.add_argument("--commit", metavar="SHA", help="review a single commit")
+    p.add_argument("-b", "--backend", choices=list(BACKENDS),
+                   default=default_backend(),
+                   help="model provider (default: $AIREVIEW_BACKEND, else gemini if GEMINI_API_KEY is set, else ollama)")
+    p.add_argument("-m", "--model", default=os.environ.get("AIREVIEW_MODEL"),
+                   help="model name (default depends on backend, or $AIREVIEW_MODEL)")
+    p.add_argument("--fail-on", choices=[*SEVERITIES, "never"], default="never",
+                   help="exit with code 1 if a finding at this severity or worse exists")
+    p.add_argument("--min-severity", choices=SEVERITIES, default="low",
+                   help="hide findings below this severity")
+    p.add_argument("--max-chars", type=int, default=None,
+                   help="max diff characters per model request (default: 6000 for ollama, 24000 otherwise)")
+    p.add_argument("--json", action="store_true", help="print findings as JSON")
+    p.add_argument("-C", dest="cwd", default=None, help="run as if started in this directory")
+    p.add_argument("-V", "--version", action="version", version=f"aireview {__version__}")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    parser = build_parser()
+    if argv[:1] == ["doctor"]:
+        return cmd_doctor(parser.parse_args(argv[1:]))
+    args = parser.parse_args(argv)
+    err = Style(_use_color(sys.stderr))
+
+    mode, ref = "working", None
+    if args.staged:
+        mode = "staged"
+    elif args.base:
+        mode, ref = "base", args.base
+    elif args.commit:
+        mode, ref = "commit", args.commit
+
+    try:
+        diff = get_diff(mode, ref, args.paths or None, cwd=args.cwd)
+    except GitError as e:
+        print(err("31", f"error: {e}"), file=sys.stderr)
+        return 2
+
+    max_chars = args.max_chars or (6000 if args.backend == "ollama" else 24000)
+    chunks = to_chunks(parse_diff(diff), max_chars=max_chars)
+    if not chunks:
+        if args.json:
+            print(json.dumps({"findings": [], "errors": [], "chunks": 0}))
+        else:
+            print("Nothing to review: no changes found." +
+                  ("" if mode != "working" else " (New untracked files need `git add` first.)"))
+        return 0
+
+    try:
+        backend = make_backend(args.backend, args.model)
+    except BackendError as e:
+        print(err("31", f"error: {e}"), file=sys.stderr)
+        return 2
+
+    def progress(i, n, chunk):
+        if not args.json:
+            print(err("2", f"[{i}/{n}] reviewing {chunk.path} with {backend.name}:{backend.model} ..."), file=sys.stderr)
+
+    start = time.time()
+    try:
+        result = review_chunks(chunks, backend, progress)
+    except BackendError as e:
+        print(err("31", f"error: {e}"), file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("\ncancelled", file=sys.stderr)
+        return 130
+
+    keep = SEVERITIES[: SEVERITIES.index(args.min_severity) + 1]
+    result.findings = [f for f in result.findings if f.severity in keep]
+
+    if args.json:
+        print(json.dumps({"findings": [f.to_dict() for f in result.findings],
+                          "errors": result.errors, "chunks": result.chunks}, indent=2))
+    else:
+        print_report(result, Style(_use_color(sys.stdout)), time.time() - start)
+
+    if args.fail_on != "never":
+        blocking = SEVERITIES[: SEVERITIES.index(args.fail_on) + 1]
+        if any(f.severity in blocking for f in result.findings):
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
