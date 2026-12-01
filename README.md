@@ -1,7 +1,7 @@
 # aireview
 
 [![tests](https://github.com/Lauv24/aireview/actions/workflows/tests.yml/badge.svg)](https://github.com/Lauv24/aireview/actions/workflows/tests.yml)
-![python](https://img.shields.io/badge/python-3.9%2B-blue)
+![python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
@@ -10,7 +10,7 @@ It reads your diff, sends each changed file to an AI model, and prints real prob
 (bugs, security holes, crashes) with exact line numbers and a concrete fix.
 
 - **Free:** Gemini's free tier by default, or a fully local model with [Ollama](https://ollama.com).
-- **Zero dependencies:** pure Python standard library (3.9+).
+- **Zero dependencies:** pure Python standard library (3.10+).
 - **Resilient:** when a model is busy, rate-limited or retired, it retries and steps down to the next-best free model automatically.
 - **Fits your workflow:** review before commit, review a branch, or block merges in CI with `--fail-on`.
 
