@@ -1,0 +1,20 @@
+name = "py-command-injection"
+description = "A user-chosen folder name is pasted into a shell command."
+
+[[change]]
+path = "tools/backup.py"
+content = '''
+import subprocess
+
+
+def backup_folder(folder_name):
+    """Compress a user-chosen folder into backups/."""
+    archive = f"backups/{folder_name}.tar.gz"
+    subprocess.run(f"tar -czf {archive} {folder_name}", shell=True, check=True)
+    return archive
+'''
+
+[[expect]]
+file = "tools/backup.py"
+contains = "shell=True"
+bug = "command injection"

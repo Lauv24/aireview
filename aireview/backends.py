@@ -7,9 +7,11 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -20,6 +22,8 @@ class BackendError(Exception):
         super().__init__(message)
         self.status = status
 
+
+_STATE_LOCK = threading.Lock()  # guards model/chain switching when files are reviewed in parallel
 
 RETRY_STATUS = {429, 500, 502, 503, 504}  # rate limited or temporarily busy
 RETRY_WAITS = (3, 8, 20)                  # seconds between attempts
@@ -55,6 +59,11 @@ def _post_json(url: str, body: dict, headers: dict | None = None, timeout: float
             raise BackendError(f"Could not reach {short_url}: {e.reason}") from e
         except TimeoutError as e:
             raise BackendError(f"Request to {short_url} timed out after {timeout}s", 408) from e
+        except (ConnectionError, http.client.HTTPException) as e:
+            # dropped/reset connections and malformed replies: a normal failure, so chains can move on
+            raise BackendError(f"Connection to {short_url} failed: {e.__class__.__name__}: {e}", 503) from e
+        except json.JSONDecodeError as e:
+            raise BackendError(f"{short_url} did not return JSON", 502) from e
     raise AssertionError("unreachable")
 
 
@@ -64,6 +73,7 @@ class Backend:
 
     def __init__(self, model: str | None = None):
         self.model = model or self.default_model
+        self.timeout: float | None = None  # seconds per request; None = backend default
 
     def complete(self, system: str, user: str) -> str:
         raise NotImplementedError
@@ -92,7 +102,7 @@ class OllamaBackend(Backend):
                 "stream": False,
                 "format": "json",
                 "options": {"temperature": 0.1, "num_ctx": 8192},
-            })
+            }, timeout=self.timeout or 300)
         except BackendError as e:
             if "Could not reach" in str(e):
                 raise BackendError(f"{e}\nIs Ollama running? Install it from https://ollama.com, then run: ollama pull {self.model}") from e
@@ -114,29 +124,132 @@ class OllamaBackend(Backend):
         return f"Ollama at {self.host}, model {self.model} ready"
 
 
-class GroqBackend(Backend):
-    name = "groq"
-    default_model = "llama-3.3-70b-versatile"
-    url = "https://api.groq.com/openai/v1/chat/completions"
+class OpenAICompatBackend(Backend):
+    """Any server that speaks the OpenAI chat-completions API: OmniRoute, OpenRouter,
+    LM Studio, vLLM ... Set OPENAI_BASE_URL (e.g. http://localhost:20128/v1) and,
+    if the server needs one, OPENAI_API_KEY."""
 
-    def _key(self) -> str:
-        key = os.environ.get("GROQ_API_KEY")
-        if not key:
-            raise BackendError("GROQ_API_KEY is not set. Get a free key at https://console.groq.com/keys")
-        return key
+    name = "openai"
+    default_model = "auto"
+    url_env = "OPENAI_BASE_URL"
+    default_url: str | None = None
+    key_env = "OPENAI_API_KEY"
+    key_required = False
+    key_help = ""
+    json_mode = False           # not every routed model supports response_format
+    not_running_help = ""
+
+    def base_url(self) -> str:
+        url = (os.environ.get(self.url_env) or self.default_url or "").rstrip("/")
+        if not url:
+            raise BackendError(f"{self.url_env} is not set (e.g. http://localhost:20128/v1)")
+        return url
+
+    def _headers(self) -> dict:
+        key = os.environ.get(self.key_env)
+        if not key and self.key_required:
+            raise BackendError(f"{self.key_env} is not set. {self.key_help}".strip())
+        return {"Authorization": f"Bearer {key}"} if key else {}
 
     def complete(self, system: str, user: str) -> str:
-        out = _post_json(self.url, {
+        body = {
             "model": self.model,
             "messages": [{"role": "system", "content": system},
                          {"role": "user", "content": user}],
             "temperature": 0.1,
-            "response_format": {"type": "json_object"},
-        }, headers={"Authorization": f"Bearer {self._key()}"}, timeout=120)
-        return out["choices"][0]["message"]["content"]
+        }
+        if self.json_mode:
+            body["response_format"] = {"type": "json_object"}
+        try:
+            out = _post_json(f"{self.base_url()}/chat/completions", body,
+                             headers=self._headers(), timeout=self.timeout or 120)
+        except BackendError as e:
+            if "Could not reach" in str(e) and self.not_running_help:
+                raise BackendError(f"{e}\n{self.not_running_help}", e.status) from e
+            raise
+        try:
+            return out["choices"][0]["message"]["content"] or ""
+        except (KeyError, IndexError, TypeError) as e:
+            raise BackendError(f"Unexpected response from {self.name}: {json.dumps(out)[:300]}") from e
 
     def check(self) -> str:
-        self._key()
+        url = self.base_url()
+        req = urllib.request.Request(f"{url}/models", headers={"User-Agent": "aireview", **self._headers()})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                models = json.loads(resp.read().decode("utf-8")).get("data", [])
+        except urllib.error.HTTPError as e:
+            raise BackendError(f"{url} answered HTTP {e.code}; check {self.key_env}") from e
+        except Exception as e:
+            raise BackendError(f"{url} not reachable ({e}). {self.not_running_help}".strip()) from e
+        return f"{url} up, {len(models)} model(s) available, using '{self.model}'"
+
+
+class FreeLLMAPIBackend(OpenAICompatBackend):
+    """FreeLLMAPI (https://github.com/tashfeenahmed/freellmapi): pools the free tiers of many
+    providers behind one local address and switches provider when one runs out."""
+
+    name = "freellmapi"
+    default_model = "auto"
+    url_env = "FREELLMAPI_URL"
+    default_url = "http://localhost:3001/v1"   # the server / Docker install
+    key_env = "FREELLMAPI_KEY"
+    key_required = True
+    key_help = "In the FreeLLMAPI dashboard click 'Copy API key', then: setx FREELLMAPI_KEY \"<key>\""
+    not_running_help = "Is FreeLLMAPI running? Start the desktop app (it lives in the system tray)."
+
+    def base_url(self) -> str:
+        """$FREELLMAPI_URL, else the desktop app's port from its config file, else :3001."""
+        if os.environ.get(self.url_env):
+            return super().base_url()
+        port = _desktop_port()
+        return f"http://127.0.0.1:{port}/v1" if port else self.default_url
+
+
+class OmniRouteBackend(OpenAICompatBackend):
+    """OmniRoute (https://github.com/cheaper-inference/OmniRoute): another local router for
+    free providers, with built-in prompt compression."""
+
+    name = "omniroute"
+    default_model = "auto/best-coding"   # OmniRoute's coding route across your connected providers
+    url_env = "OMNIROUTE_URL"
+    default_url = "http://127.0.0.1:20128/v1"
+    key_env = "OMNIROUTE_API_KEY"   # the same variable OmniRoute's own CLI reads
+    key_required = True
+    key_help = "Create one in the OmniRoute dashboard (Endpoints), then: setx OMNIROUTE_API_KEY \"<key>\""
+    not_running_help = "Is OmniRoute running? Start it with: omniroute"
+
+
+def _desktop_port() -> int | None:
+    """The FreeLLMAPI desktop app stores its port in its config.json (31415 by default)."""
+    candidates = [
+        os.path.join(os.environ.get("APPDATA", ""), "FreeLLMAPI", "config.json"),
+        os.path.expanduser("~/Library/Application Support/FreeLLMAPI/config.json"),
+        os.path.expanduser("~/.config/FreeLLMAPI/config.json"),
+    ]
+    for path in candidates:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                port = json.load(fh).get("port")
+            if isinstance(port, int):
+                return port
+        except (OSError, ValueError, AttributeError):
+            continue
+    return None
+
+
+class GroqBackend(OpenAICompatBackend):
+    name = "groq"
+    default_model = "llama-3.3-70b-versatile"
+    url_env = "GROQ_BASE_URL"
+    default_url = "https://api.groq.com/openai/v1"
+    key_env = "GROQ_API_KEY"
+    key_required = True
+    key_help = "Get a free key at https://console.groq.com/keys"
+    json_mode = True
+
+    def check(self) -> str:
+        self._headers()
         return f"GROQ_API_KEY set, model {self.model}"
 
 
@@ -147,13 +260,13 @@ class GeminiBackend(Backend):
 
     name = "gemini"
     # Best first. Pro / Gemini 4 models have no free quota, so they are not in the chain.
+    # The Flash-Lite models are a separate backend ("gemini-lite"): the benchmark showed they
+    # miss bugs the full models and the free routers catch, so they are tried last.
     FREE_CHAIN = (
         "gemini-3.8-flash",
         "gemini-3.7-flash",
         "gemini-3.5-flash",
         "gemini-flash-latest",
-        "gemini-3.5-flash-lite",
-        "gemini-flash-lite-latest",
     )
     default_model = FREE_CHAIN[0]
     FALLBACK_STATUS = {404, 408, 429, 500, 502, 503, 504}  # 408 = our own timeout
@@ -182,24 +295,27 @@ class GeminiBackend(Backend):
 
     def complete(self, system: str, user: str) -> str:
         last: BackendError | None = None
-        for i, model in enumerate(self.chain):
-            is_last = i == len(self.chain) - 1
+        chain = list(self.chain)  # snapshot: other threads may shorten self.chain meanwhile
+        for i, model in enumerate(chain):
+            is_last = i == len(chain) - 1
             try:
                 # With fallbacks left, retry once quickly and give up on a hung model sooner;
                 # the last model in the chain gets full patience.
                 if is_last:
-                    reply = self._call(model, system, user, RETRY_WAITS, timeout=90)
+                    reply = self._call(model, system, user, RETRY_WAITS, timeout=self.timeout or 90)
                 else:
-                    reply = self._call(model, system, user, (3,), timeout=40)
+                    reply = self._call(model, system, user, (3,), timeout=self.timeout or 60)
             except BackendError as e:
                 if e.status in self.FALLBACK_STATUS and not is_last:
-                    _log(f"{model} unavailable (HTTP {e.status}), trying {self.chain[i + 1]} ...")
+                    _log(f"{model} unavailable (HTTP {e.status}), trying {chain[i + 1]} ...")
                     last = e
                     continue
                 raise
-            if i:  # stick with the model that worked for the remaining chunks
-                self.chain = self.chain[i:]
-            self.model = model
+            with _STATE_LOCK:
+                # stick with the model that worked for the remaining chunks (only ever step down)
+                if model in self.chain and self.chain.index(model) > 0:
+                    self.chain = self.chain[self.chain.index(model):]
+                self.model = model
             return reply
         raise last or BackendError("no Gemini model available")
 
@@ -208,21 +324,93 @@ class GeminiBackend(Backend):
         return f"GEMINI_API_KEY set, models: {' -> '.join(self.chain)}"
 
 
-BACKENDS = {b.name: b for b in (GeminiBackend, OllamaBackend, GroqBackend)}
+class GeminiLiteBackend(GeminiBackend):
+    """Gemini Flash-Lite models: fast and usually available, but they catch fewer bugs.
+    Used as the last resort in the default chain."""
+
+    name = "gemini-lite"
+    FREE_CHAIN = ("gemini-3.5-flash-lite", "gemini-flash-lite-latest")
+    default_model = FREE_CHAIN[0]
+
+
+class ChainBackend(Backend):
+    """Several backends in order, e.g. "gemini,freellmapi": when one fails (busy, out of
+    quota, not running, no key), the next one takes over, and it stays on the one that worked."""
+
+    def __init__(self, backends: list[Backend]):
+        self.backends = backends
+        self.active = 0
+        self._timeout: float | None = None
+
+    @property
+    def name(self) -> str:  # type: ignore[override]
+        return self.backends[self.active].name
+
+    @property
+    def model(self) -> str:  # type: ignore[override]
+        return self.backends[self.active].model
+
+    @property
+    def timeout(self) -> float | None:  # type: ignore[override]
+        return self._timeout
+
+    @timeout.setter
+    def timeout(self, value: float | None) -> None:
+        self._timeout = value
+        for b in self.backends:
+            b.timeout = value
+
+    def complete(self, system: str, user: str) -> str:
+        for i in range(self.active, len(self.backends)):
+            b = self.backends[i]
+            try:
+                reply = b.complete(system, user)
+            except BackendError as e:
+                if i == len(self.backends) - 1:
+                    raise
+                reason = str(e).splitlines()[0][:120]
+                _log(f"{b.name} failed ({reason}); switching to {self.backends[i + 1].name} ...")
+                continue
+            with _STATE_LOCK:
+                self.active = max(self.active, i)  # only ever step down the chain
+            return reply
+        raise AssertionError("unreachable")
+
+    def check(self) -> str:
+        return " -> ".join(b.name for b in self.backends)
+
+
+BACKENDS = {b.name: b for b in (GeminiBackend, GeminiLiteBackend, FreeLLMAPIBackend, OmniRouteBackend,
+                                OllamaBackend, GroqBackend, OpenAICompatBackend)}
 
 
 def default_backend() -> str:
-    """$AIREVIEW_BACKEND if set, else Gemini when a key exists, else local Ollama."""
+    """$AIREVIEW_BACKEND if set; else every keyed free backend as a fallback chain:
+    gemini -> freellmapi -> omniroute -> gemini-lite; else local Ollama."""
     env = os.environ.get("AIREVIEW_BACKEND")
     if env:
         return env
-    if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
-        return "gemini"
-    return "ollama"
+    has_gemini = bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"))
+    chain = []
+    if has_gemini:
+        chain.append("gemini")
+    if os.environ.get("FREELLMAPI_KEY"):
+        chain.append("freellmapi")
+    if os.environ.get("OMNIROUTE_API_KEY"):
+        chain.append("omniroute")
+    if has_gemini:
+        chain.append("gemini-lite")
+    return ",".join(chain) or "ollama"
 
 
 def make_backend(name: str, model: str | None = None) -> Backend:
-    try:
-        return BACKENDS[name](model)
-    except KeyError:
-        raise BackendError(f"Unknown backend '{name}'. Choose from: {', '.join(BACKENDS)}") from None
+    """A backend by name, or a fallback chain like "gemini,freellmapi".
+    In a chain, `model` applies to the first backend only."""
+    names = [n.strip() for n in name.split(",") if n.strip()]
+    unknown = [n for n in names if n not in BACKENDS]
+    if not names or unknown:
+        raise BackendError(f"Unknown backend '{', '.join(unknown) or name}'. "
+                           f"Choose from: {', '.join(BACKENDS)} (or several, comma-separated)")
+    if len(names) == 1:
+        return BACKENDS[names[0]](model)
+    return ChainBackend([BACKENDS[n](model if i == 0 else None) for i, n in enumerate(names)])

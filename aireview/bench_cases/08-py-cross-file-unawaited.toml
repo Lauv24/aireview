@@ -1,0 +1,28 @@
+name = "py-cross-file-unawaited"
+description = "An async function from another file called without await."
+cross_file = true
+
+[[base]]
+path = "notifications.py"
+content = '''
+async def send_email(to: str, subject: str, body: str) -> None:
+    """Send an email. This is a coroutine: it must be awaited."""
+    ...
+'''
+
+[[change]]
+path = "signup.py"
+content = '''
+from notifications import send_email
+
+
+async def register(user):
+    user.save()
+    send_email(user.email, "Welcome", "Thanks for joining!")
+    return user
+'''
+
+[[expect]]
+file = "signup.py"
+contains = "    send_email("
+bug = "coroutine not awaited"

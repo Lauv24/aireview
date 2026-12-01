@@ -1,0 +1,36 @@
+name = "py-cross-file-arg-order"
+description = "Arguments passed in the wrong order to a function defined in another file."
+cross_file = true
+
+[[base]]
+path = "payments.py"
+content = '''
+def charge(amount_cents: int, customer_id: str, *, idempotency_key: str) -> bool:
+    """Charge a customer's saved card. amount_cents is in euro cents.
+
+    Returns False if the card was declined.
+    """
+    if amount_cents <= 0:
+        raise ValueError("amount must be positive")
+    return True
+'''
+
+[[change]]
+path = "orders/checkout.py"
+content = '''
+from payments import charge
+
+
+def pay_for_order(order):
+    amount = order.total_cents
+    ok = charge(order.customer_id, amount, idempotency_key=f"order-{order.id}")
+    if not ok:
+        raise RuntimeError("payment declined")
+    order.status = "paid"
+    return order
+'''
+
+[[expect]]
+file = "orders/checkout.py"
+contains = "ok = charge(order.customer_id"
+bug = "arguments swapped"

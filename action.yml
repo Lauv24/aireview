@@ -14,13 +14,13 @@ inputs:
     required: false
     default: ${{ github.token }}
   fail-on:
-    description: "Fail the check if a finding at this severity or worse exists: high, medium, low or never."
+    description: "Fail the check if a finding at this severity or worse exists: high, medium, low or never. Empty = the repo's .aireview.toml, else never."
     required: false
-    default: "never"
+    default: ""
   min-severity:
-    description: "Hide findings below this severity: high, medium or low."
+    description: "Hide findings below this severity: high, medium or low. Empty = the repo's .aireview.toml, else low."
     required: false
-    default: "low"
+    default: ""
   model:
     description: "Pin one Gemini model. Leave empty to use the automatic free-model chain."
     required: false
@@ -29,13 +29,17 @@ inputs:
     description: "Space-separated files or folders to review. Leave empty for the whole pull request."
     required: false
     default: ""
+  sarif-file:
+    description: "Also write findings as SARIF to this path, for github/codeql-action/upload-sarif (Security tab)."
+    required: false
+    default: ""
 
 runs:
   using: "composite"
   steps:
     - uses: actions/setup-python@v7
       with:
-        python-version: "3.12"
+        python-version: "3.13"
 
     - name: Install aireview
       shell: bash
@@ -46,12 +50,20 @@ runs:
       env:
         GEMINI_API_KEY: ${{ inputs.gemini-api-key }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
-        AIREVIEW_BACKEND: gemini
+        # Full Gemini Flash models first, Flash-Lite as the fallback. A repo's .aireview.toml can't
+        # pick local-only backends here (FreeLLMAPI/OmniRoute run on your PC, not on GitHub).
+        AIREVIEW_BACKEND: gemini,gemini-lite
         AIREVIEW_MODEL: ${{ inputs.model }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_MIN_SEVERITY: ${{ inputs.min-severity }}
         INPUT_PATHS: ${{ inputs.paths }}
+        INPUT_SARIF: ${{ inputs.sarif-file }}
         NO_COLOR: "1"
       run: |
+        args=(--github-review)
+        # Only pass what was set, so the repository's .aireview.toml applies otherwise.
+        if [ -n "$INPUT_FAIL_ON" ]; then args+=(--fail-on "$INPUT_FAIL_ON"); fi
+        if [ -n "$INPUT_MIN_SEVERITY" ]; then args+=(--min-severity "$INPUT_MIN_SEVERITY"); fi
+        if [ -n "$INPUT_SARIF" ]; then args+=(--sarif "$INPUT_SARIF"); fi
         # INPUT_PATHS is split on spaces on purpose (a list of paths).
-        aireview --github-review --fail-on "$INPUT_FAIL_ON" --min-severity "$INPUT_MIN_SEVERITY" $INPUT_PATHS
+        aireview "${args[@]}" $INPUT_PATHS

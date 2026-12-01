@@ -1,0 +1,33 @@
+name = "py-clean-refactor"
+description = "A correct refactor with no bugs: anything medium or high is a false alarm."
+
+[[base]]
+path = "utils/text.py"
+content = '''
+def normalize_whitespace(text):
+    return " ".join(text.split())
+'''
+
+[[change]]
+path = "utils/text.py"
+content = '''
+"""Small text helpers."""
+
+import re
+
+_WHITESPACE = re.compile(r"\s+")
+
+
+def normalize_whitespace(text: str) -> str:
+    """Collapse runs of whitespace into single spaces and trim the ends."""
+    return _WHITESPACE.sub(" ", text).strip()
+
+
+def truncate(text: str, limit: int, suffix: str = "...") -> str:
+    """Shorten text to at most `limit` characters, ending with `suffix` when cut."""
+    if limit < len(suffix):
+        raise ValueError("limit must be at least the length of the suffix")
+    if len(text) <= limit:
+        return text
+    return text[: limit - len(suffix)] + suffix
+'''

@@ -1,0 +1,33 @@
+name = "js-cross-file-missing-await"
+description = "An async function from another file used without await."
+cross_file = true
+
+[[base]]
+path = "web/api.js"
+content = '''
+export async function fetchUser(id) {
+  const res = await fetch(`/api/users/${id}`);
+  if (!res.ok) {
+    throw new Error("user not found");
+  }
+  return res.json();
+}
+'''
+
+[[change]]
+path = "web/admin.js"
+content = '''
+import { fetchUser } from "./api.js";
+
+export async function showAdminPanel(userId) {
+  const user = fetchUser(userId);
+  if (user.isAdmin) {
+    document.getElementById("admin").hidden = false;
+  }
+}
+'''
+
+[[expect]]
+file = "web/admin.js"
+contains = "const user = fetchUser(userId);"
+bug = "missing await on a Promise"

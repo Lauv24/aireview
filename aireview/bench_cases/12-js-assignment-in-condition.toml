@@ -1,0 +1,18 @@
+name = "js-assignment-in-condition"
+description = "An assignment where a comparison was meant, so every user counts as admin."
+
+[[change]]
+path = "web/auth.js"
+content = '''
+export function canDeletePost(user, post) {
+  if (user.role = "admin") {
+    return true;
+  }
+  return post.authorId === user.id;
+}
+'''
+
+[[expect]]
+file = "web/auth.js"
+contains = 'if (user.role = "admin")'
+bug = "assignment instead of comparison"
