@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import sys
@@ -55,6 +56,11 @@ def _post_json(url: str, body: dict, headers: dict | None = None, timeout: float
             raise BackendError(f"Could not reach {short_url}: {e.reason}") from e
         except TimeoutError as e:
             raise BackendError(f"Request to {short_url} timed out after {timeout}s", 408) from e
+        except (ConnectionError, http.client.HTTPException) as e:
+            # dropped/reset connections and malformed replies: a normal failure, so chains can move on
+            raise BackendError(f"Connection to {short_url} failed: {e.__class__.__name__}: {e}", 503) from e
+        except json.JSONDecodeError as e:
+            raise BackendError(f"{short_url} did not return JSON", 502) from e
     raise AssertionError("unreachable")
 
 
@@ -195,6 +201,20 @@ class FreeLLMAPIBackend(OpenAICompatBackend):
             return super().base_url()
         port = _desktop_port()
         return f"http://127.0.0.1:{port}/v1" if port else self.default_url
+
+
+class OmniRouteBackend(OpenAICompatBackend):
+    """OmniRoute (https://github.com/cheaper-inference/OmniRoute): another local router for
+    free providers, with built-in prompt compression."""
+
+    name = "omniroute"
+    default_model = "auto"
+    url_env = "OMNIROUTE_URL"
+    default_url = "http://127.0.0.1:20128/v1"
+    key_env = "OMNIROUTE_API_KEY"   # the same variable OmniRoute's own CLI reads
+    key_required = True
+    key_help = "Create one in the OmniRoute dashboard (Endpoints), then: setx OMNIROUTE_API_KEY \"<key>\""
+    not_running_help = "Is OmniRoute running? Start it with: omniroute"
 
 
 def _desktop_port() -> int | None:
@@ -347,25 +367,24 @@ class ChainBackend(Backend):
         return " -> ".join(b.name for b in self.backends)
 
 
-BACKENDS = {b.name: b for b in (GeminiBackend, FreeLLMAPIBackend, OllamaBackend,
-                                GroqBackend, OpenAICompatBackend)}
+BACKENDS = {b.name: b for b in (GeminiBackend, FreeLLMAPIBackend, OmniRouteBackend,
+                                OllamaBackend, GroqBackend, OpenAICompatBackend)}
 
 
 def default_backend() -> str:
-    """$AIREVIEW_BACKEND if set; else Gemini when its key exists (with FreeLLMAPI as a
-    fallback when that key exists too); else FreeLLMAPI; else local Ollama."""
+    """$AIREVIEW_BACKEND if set; else every keyed free backend in order
+    gemini -> freellmapi -> omniroute (as a fallback chain); else local Ollama."""
     env = os.environ.get("AIREVIEW_BACKEND")
     if env:
         return env
-    has_gemini = bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"))
-    has_free = bool(os.environ.get("FREELLMAPI_KEY"))
-    if has_gemini and has_free:
-        return "gemini,freellmapi"
-    if has_gemini:
-        return "gemini"
-    if has_free:
-        return "freellmapi"
-    return "ollama"
+    chain = []
+    if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
+        chain.append("gemini")
+    if os.environ.get("FREELLMAPI_KEY"):
+        chain.append("freellmapi")
+    if os.environ.get("OMNIROUTE_API_KEY"):
+        chain.append("omniroute")
+    return ",".join(chain) or "ollama"
 
 
 def make_backend(name: str, model: str | None = None) -> Backend:

@@ -33,9 +33,9 @@ class FakeOpenAIServer(BaseHTTPRequestHandler):
         self._send(200, {"data": [{"id": "auto"}, {"id": "gemini-x"}]})
 
     def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if not self._authorized():
             return self._send(401, {"error": "bad key"})
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         FakeOpenAIServer.requests.append(body)
         self._send(200, {"model": "groq/some-model",
                          "choices": [{"message": {"role": "assistant", "content": '{"findings": []}'}}]})
@@ -142,13 +142,15 @@ class ChainTests(unittest.TestCase):
 
     def test_default_backend_from_keys(self):
         cases = [
+            ({"GEMINI_API_KEY": "k", "FREELLMAPI_KEY": "f", "OMNIROUTE_API_KEY": "o"}, "gemini,freellmapi,omniroute"),
+            ({"FREELLMAPI_KEY": "f", "OMNIROUTE_API_KEY": "o"}, "freellmapi,omniroute"),
             ({"GEMINI_API_KEY": "k", "FREELLMAPI_KEY": "f"}, "gemini,freellmapi"),
             ({"GEMINI_API_KEY": "k"}, "gemini"),
             ({"FREELLMAPI_KEY": "f"}, "freellmapi"),
             ({}, "ollama"),
             ({"AIREVIEW_BACKEND": "groq", "GEMINI_API_KEY": "k"}, "groq"),
         ]
-        keys = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "FREELLMAPI_KEY", "AIREVIEW_BACKEND")
+        keys = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "FREELLMAPI_KEY", "OMNIROUTE_API_KEY", "AIREVIEW_BACKEND")
         for env, expected in cases:
             clean = {k: v for k, v in os.environ.items() if k not in keys}
             with mock.patch.dict(os.environ, {**clean, **env}, clear=True):
