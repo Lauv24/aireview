@@ -116,6 +116,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-chars", type=int, default=None,
                    help="max diff characters per model request (default: 6000 for ollama, 24000 otherwise)")
     p.add_argument("--json", action="store_true", help="print findings as JSON")
+    p.add_argument("--github-review", action="store_true",
+                   help="inside GitHub Actions: review the pull request and post inline comments")
     p.add_argument("-C", dest="cwd", default=None, help="run as if started in this directory")
     p.add_argument("-V", "--version", action="version", version=f"aireview {__version__}")
     return p
@@ -136,6 +138,18 @@ def main(argv: list[str] | None = None) -> int:
         mode, ref = "base", args.base
     elif args.commit:
         mode, ref = "commit", args.commit
+
+    pr = gh = None
+    if args.github_review:
+        from .github import GitHubClient, GitHubError, load_pr_context
+        try:
+            pr = load_pr_context()
+            gh = GitHubClient()
+        except (GitHubError, OSError, KeyError, ValueError) as e:
+            print(err("31", f"error: {e}"), file=sys.stderr)
+            return 2
+        mode, ref = "base", pr.base_sha
+        print(f"Reviewing pull request #{pr.number} in {pr.repo} ({pr.base_sha[:7]}...{pr.head_sha[:7]})", file=sys.stderr)
 
     try:
         diff = get_diff(mode, ref, args.paths or None, cwd=args.cwd)
@@ -181,6 +195,25 @@ def main(argv: list[str] | None = None) -> int:
                           "errors": result.errors, "chunks": result.chunks}, indent=2))
     else:
         print_report(result, Style(_use_color(sys.stdout)), time.time() - start)
+
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        from .github import step_summary
+        try:
+            with open(summary_path, "a", encoding="utf-8") as fh:
+                fh.write(step_summary(result.findings, backend.model))
+        except OSError:
+            pass
+
+    if gh is not None:
+        from .github import GitHubError
+        try:
+            report = gh.post_review(pr, result.findings, backend.model, result.errors)
+        except GitHubError as e:
+            print(err("31", f"error: {e}"), file=sys.stderr)
+            return 2
+        print(f"Posted {report['posted']} finding(s) to PR #{pr.number} "
+              f"({report['inline']} inline, {report['skipped']} already posted earlier)", file=sys.stderr)
 
     if args.fail_on != "never":
         blocking = SEVERITIES[: SEVERITIES.index(args.fail_on) + 1]

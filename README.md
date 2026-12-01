@@ -100,6 +100,43 @@ Create `.git/hooks/pre-commit`:
 aireview --staged --fail-on high
 ```
 
+## Review every pull request on GitHub
+
+aireview can review each pull request automatically and post comments on the exact changed lines,
+like a teammate would. Re-runs on new pushes only post findings that weren't posted before.
+
+1. Add your Gemini key as a repository secret named `GEMINI_API_KEY`
+   (repo **Settings → Secrets and variables → Actions → New repository secret**, or `gh secret set GEMINI_API_KEY`).
+2. Add `.github/workflows/aireview.yml`:
+
+```yaml
+name: aireview
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  review:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: Lauv24/aireview@v1
+        with:
+          gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
+          fail-on: high        # optional: mark the check as failed on high-severity findings
+```
+
+Inputs: `gemini-api-key` (required), `fail-on` (`high`/`medium`/`low`/`never`), `min-severity`,
+`model` (pin one model), `paths` (limit the review), `github-token` (defaults to the workflow token).
+Each run also writes a findings table to the Actions run summary.
+Pull requests from forks are skipped because GitHub doesn't give them access to secrets.
+
 ## How it works
 
 1. `git diff` gets your changes. Lock files, images and minified files are skipped.
@@ -111,7 +148,7 @@ aireview --staged --fail-on high
 
 ## Roadmap
 
-- [ ] GitHub Action that posts inline review comments on pull requests
+- [x] GitHub Action that posts inline review comments on pull requests
 - [ ] `--fix`: apply suggested fixes interactively
 - [ ] Project-aware context (pull in definitions the diff depends on)
 - [ ] `.aireview.toml` for team-specific rules

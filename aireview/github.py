@@ -1,0 +1,161 @@
+"""Post findings to a GitHub pull request as an inline review (used from GitHub Actions)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+
+from .review import SEVERITIES, Finding
+
+MARKER = "<!-- aireview:{key} -->"
+MARKER_RE = re.compile(r"<!-- aireview:([0-9a-f]{12}) -->")
+SEV_EMOJI = {"high": "🔴", "medium": "🟠", "low": "🔵"}
+
+
+class GitHubError(Exception):
+    pass
+
+
+@dataclass
+class PRContext:
+    repo: str        # "owner/name"
+    number: int
+    base_sha: str
+    head_sha: str
+
+
+def load_pr_context(event_path: str | None = None, repo: str | None = None) -> PRContext:
+    """Read the pull request details GitHub Actions provides for pull_request events."""
+    event_path = event_path or os.environ.get("GITHUB_EVENT_PATH")
+    repo = repo or os.environ.get("GITHUB_REPOSITORY")
+    if not event_path or not repo:
+        raise GitHubError("--github-review only works inside GitHub Actions "
+                          "(GITHUB_EVENT_PATH and GITHUB_REPOSITORY are not set)")
+    with open(event_path, encoding="utf-8") as fh:
+        event = json.load(fh)
+    pr = event.get("pull_request")
+    if not pr:
+        raise GitHubError("this workflow run was not triggered by a pull_request event")
+    return PRContext(repo, int(pr["number"]), pr["base"]["sha"], pr["head"]["sha"])
+
+
+def finding_key(f: Finding) -> str:
+    raw = f"{f.file}|{f.line}|{f.title.strip().lower()}"
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def format_comment(f: Finding) -> str:
+    parts = [f"{SEV_EMOJI[f.severity]} **{f.severity.upper()}: {f.title}**"]
+    if f.explanation:
+        parts.append(f.explanation)
+    if f.suggestion:
+        fix = f.suggestion
+        if "\n" in fix or any(c in fix for c in "()=;{}"):
+            fix = f"```\n{fix.strip()}\n```"
+        parts.append(f"**Suggested fix:**\n{fix}")
+    parts.append(MARKER.format(key=finding_key(f)))
+    return "\n\n".join(parts)
+
+
+def format_summary(findings: list[Finding], model: str, unplaced: list[Finding],
+                   errors: list[str]) -> str:
+    if not findings:
+        head = f"✅ **aireview** found no problems in this pull request. _(model: `{model}`)_"
+    else:
+        counts = ", ".join(f"{sum(1 for f in findings if f.severity == s)} {s}"
+                           for s in SEVERITIES if any(f.severity == s for f in findings))
+        head = f"🤖 **aireview** found {len(findings)} issue(s): {counts}. _(model: `{model}`)_"
+    lines = [head]
+    if unplaced:
+        lines.append("\nThese could not be attached to a specific line:")
+        for f in unplaced:
+            lines.append(f"- {SEV_EMOJI[f.severity]} `{f.file}`: **{f.title}**. {f.explanation}".rstrip())
+    for e in errors:
+        lines.append(f"\n⚠️ {e}")
+    return "\n".join(lines)
+
+
+def step_summary(findings: list[Finding], model: str) -> str:
+    """Markdown table for the Actions run page ($GITHUB_STEP_SUMMARY)."""
+    out = [f"## aireview ({model})", ""]
+    if not findings:
+        return "\n".join(out + ["No problems found. ✅"]) + "\n"
+    out += ["| Severity | File | Line | Issue |", "|---|---|---|---|"]
+    for f in findings:
+        title = f.title.replace("|", "\\|")
+        out.append(f"| {SEV_EMOJI[f.severity]} {f.severity} | `{f.file}` | {f.line or '?'} | {title} |")
+    return "\n".join(out) + "\n"
+
+
+class GitHubClient:
+    def __init__(self, token: str | None = None, api: str | None = None):
+        self.token = token or os.environ.get("GITHUB_TOKEN")
+        if not self.token:
+            raise GitHubError("GITHUB_TOKEN is not set")
+        self.api = (api or os.environ.get("GITHUB_API_URL", "https://api.github.com")).rstrip("/")
+
+    def request(self, method: str, path: str, body: dict | None = None):
+        req = urllib.request.Request(
+            self.api + path, method=method,
+            data=json.dumps(body).encode("utf-8") if body is not None else None,
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": "aireview",
+                "Content-Type": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                raw = resp.read().decode("utf-8")
+                return json.loads(raw) if raw else None
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode("utf-8", "replace")[:400]
+            raise GitHubError(f"GitHub API {method} {path} failed: HTTP {e.code} {detail}") from e
+
+    def existing_keys(self, ctx: PRContext) -> set[str]:
+        """Markers of findings already posted on this PR, so re-runs don't repeat them."""
+        keys: set[str] = set()
+        for page in range(1, 11):
+            items = self.request("GET", f"/repos/{ctx.repo}/pulls/{ctx.number}/comments?per_page=100&page={page}") or []
+            for c in items:
+                keys.update(MARKER_RE.findall(c.get("body", "")))
+            if len(items) < 100:
+                break
+        return keys
+
+    def post_review(self, ctx: PRContext, findings: list[Finding], model: str,
+                    errors: list[str] | None = None) -> dict:
+        """Post one review with inline comments. Returns a small report of what happened."""
+        errors = errors or []
+        seen = self.existing_keys(ctx)
+        new = [f for f in findings if finding_key(f) not in seen]
+        inline = [f for f in new if f.line]
+        unplaced = [f for f in new if not f.line]
+        skipped = len(findings) - len(new)
+
+        if not new:  # nothing new to say: don't spam the PR on every push
+            return {"posted": 0, "skipped": skipped, "inline": 0}
+
+        comments = [{"path": f.file, "line": f.line, "side": "RIGHT", "body": format_comment(f)}
+                    for f in inline]
+        body = format_summary(new, model, unplaced, errors)
+        payload = {"commit_id": ctx.head_sha, "event": "COMMENT", "body": body, "comments": comments}
+        path = f"/repos/{ctx.repo}/pulls/{ctx.number}/reviews"
+        try:
+            self.request("POST", path, payload)
+        except GitHubError as e:
+            if "HTTP 422" not in str(e) or not comments:
+                raise
+            # A line GitHub won't accept: fall back to listing everything in the review body.
+            payload["comments"] = []
+            payload["body"] = format_summary(new, model, new, errors)
+            self.request("POST", path, payload)
+            return {"posted": len(new), "skipped": skipped, "inline": 0}
+        return {"posted": len(new), "skipped": skipped, "inline": len(comments)}

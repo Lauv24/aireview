@@ -1,0 +1,57 @@
+name: "aireview - free AI code review"
+description: "Reviews every pull request with AI and posts inline comments. Gemini free tier with automatic model fallback."
+author: "Lauv24"
+branding:
+  icon: "eye"
+  color: "purple"
+
+inputs:
+  gemini-api-key:
+    description: "Gemini API key (free at https://aistudio.google.com/apikey). Store it as a repository secret."
+    required: true
+  github-token:
+    description: "Token used to post the review. The default workflow token works."
+    required: false
+    default: ${{ github.token }}
+  fail-on:
+    description: "Fail the check if a finding at this severity or worse exists: high, medium, low or never."
+    required: false
+    default: "never"
+  min-severity:
+    description: "Hide findings below this severity: high, medium or low."
+    required: false
+    default: "low"
+  model:
+    description: "Pin one Gemini model. Leave empty to use the automatic free-model chain."
+    required: false
+    default: ""
+  paths:
+    description: "Space-separated files or folders to review. Leave empty for the whole pull request."
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Install aireview
+      shell: bash
+      run: python -m pip install --quiet --disable-pip-version-check "$GITHUB_ACTION_PATH"
+
+    - name: Review pull request
+      shell: bash
+      env:
+        GEMINI_API_KEY: ${{ inputs.gemini-api-key }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        AIREVIEW_BACKEND: gemini
+        AIREVIEW_MODEL: ${{ inputs.model }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_MIN_SEVERITY: ${{ inputs.min-severity }}
+        INPUT_PATHS: ${{ inputs.paths }}
+        NO_COLOR: "1"
+      run: |
+        # INPUT_PATHS is split on spaces on purpose (a list of paths).
+        aireview --github-review --fail-on "$INPUT_FAIL_ON" --min-severity "$INPUT_MIN_SEVERITY" $INPUT_PATHS
