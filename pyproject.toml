@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aireview"
-version = "0.2.0"
+version = "1.0.0"
 description = "Free AI code review for your git changes, in the terminal (Ollama, Gemini or Groq)."
 readme = "README.md"
 requires-python = ">=3.10"

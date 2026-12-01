@@ -168,13 +168,13 @@ class GeminiBackend(Backend):
             raise BackendError("GEMINI_API_KEY is not set. Get a free key at https://aistudio.google.com/apikey")
         return key
 
-    def _call(self, model: str, system: str, user: str, waits) -> str:
+    def _call(self, model: str, system: str, user: str, waits, timeout: float = 90) -> str:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         out = _post_json(url, {
             "system_instruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": user}]}],
             "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
-        }, headers={"x-goog-api-key": self._key()}, timeout=90, waits=waits)
+        }, headers={"x-goog-api-key": self._key()}, timeout=timeout, waits=waits)
         try:
             return "".join(p.get("text", "") for p in out["candidates"][0]["content"]["parts"])
         except (KeyError, IndexError) as e:
@@ -185,8 +185,12 @@ class GeminiBackend(Backend):
         for i, model in enumerate(self.chain):
             is_last = i == len(self.chain) - 1
             try:
-                # With fallbacks left, retry once quickly; the last model gets full patience.
-                reply = self._call(model, system, user, RETRY_WAITS if is_last else (3,))
+                # With fallbacks left, retry once quickly and give up on a hung model sooner;
+                # the last model in the chain gets full patience.
+                if is_last:
+                    reply = self._call(model, system, user, RETRY_WAITS, timeout=90)
+                else:
+                    reply = self._call(model, system, user, (3,), timeout=40)
             except BackendError as e:
                 if e.status in self.FALLBACK_STATUS and not is_last:
                     _log(f"{model} unavailable (HTTP {e.status}), trying {self.chain[i + 1]} ...")
