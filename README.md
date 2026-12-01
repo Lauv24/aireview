@@ -89,9 +89,43 @@ aireview src/ api.py             # only some paths
 aireview --json                  # machine-readable output
 aireview --fail-on high          # exit code 1 if any high-severity finding (CI / git hooks)
 aireview --min-severity medium   # hide low-severity findings
+aireview --fix                   # review, then fix: approve each change as a diff
+aireview --fix --yes             # review and apply every proposed fix
+aireview --timeout 120           # wait longer for each model response
 ```
 
 New untracked files are reviewed once you `git add` them.
+
+### Fix what it finds: `--fix`
+
+After the review, `--fix` asks the model for a small, exact edit for each finding and shows it as a diff.
+Answer `y` to apply, `n` to skip, `a` to apply all remaining, or `q` to stop.
+
+```
+users.py:7  [HIGH] SQL injection vulnerability
+@@ -5,5 +5,5 @@
+
+ def get_user(db, user_id):
+-    return db.execute(f"SELECT * FROM users WHERE id = {user_id}").fetchone()
++    return db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+
+Apply this fix? [y]es / [n]o / [a]ll remaining / [q]uit:
+```
+
+On the six-bug sample file, `--fix --yes` fixed all six in one pass. The fixed code compiled,
+ran correctly (the SQL injection attempt returned no rows, and `average([])` returned `0.0` instead of crashing),
+and a second review only raised one deeper issue the first pass had missed.
+
+Safety rails, because a model is editing your files:
+
+- An edit may only replace a few lines close to the problem it fixes; anything else is rejected.
+- New imports are added next to the existing ones, and duplicates are skipped.
+- Overlapping edits are dropped, not merged.
+- The file must be exactly the version that was reviewed (for `--staged`, `--base` and `--commit`).
+- A Python file that would no longer compile is left untouched.
+- Line endings (CRLF or LF) are preserved.
+
+Undo anything with `git checkout -p` or `git restore`.
 
 ### As a pre-commit hook
 
@@ -151,7 +185,7 @@ Pull requests from forks are skipped because GitHub doesn't give them access to 
 ## Roadmap
 
 - [x] GitHub Action that posts inline review comments on pull requests
-- [ ] `--fix`: apply suggested fixes interactively
+- [x] `--fix`: apply suggested fixes interactively
 - [ ] Project-aware context (pull in definitions the diff depends on)
 - [ ] `.aireview.toml` for team-specific rules
 - [ ] Benchmark suite measuring catch rate and false alarms per model

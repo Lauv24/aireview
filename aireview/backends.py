@@ -64,6 +64,7 @@ class Backend:
 
     def __init__(self, model: str | None = None):
         self.model = model or self.default_model
+        self.timeout: float | None = None  # seconds per request; None = backend default
 
     def complete(self, system: str, user: str) -> str:
         raise NotImplementedError
@@ -92,7 +93,7 @@ class OllamaBackend(Backend):
                 "stream": False,
                 "format": "json",
                 "options": {"temperature": 0.1, "num_ctx": 8192},
-            })
+            }, timeout=self.timeout or 300)
         except BackendError as e:
             if "Could not reach" in str(e):
                 raise BackendError(f"{e}\nIs Ollama running? Install it from https://ollama.com, then run: ollama pull {self.model}") from e
@@ -132,7 +133,7 @@ class GroqBackend(Backend):
                          {"role": "user", "content": user}],
             "temperature": 0.1,
             "response_format": {"type": "json_object"},
-        }, headers={"Authorization": f"Bearer {self._key()}"}, timeout=120)
+        }, headers={"Authorization": f"Bearer {self._key()}"}, timeout=self.timeout or 120)
         return out["choices"][0]["message"]["content"]
 
     def check(self) -> str:
@@ -188,9 +189,9 @@ class GeminiBackend(Backend):
                 # With fallbacks left, retry once quickly and give up on a hung model sooner;
                 # the last model in the chain gets full patience.
                 if is_last:
-                    reply = self._call(model, system, user, RETRY_WAITS, timeout=90)
+                    reply = self._call(model, system, user, RETRY_WAITS, timeout=self.timeout or 90)
                 else:
-                    reply = self._call(model, system, user, (3,), timeout=40)
+                    reply = self._call(model, system, user, (3,), timeout=self.timeout or 60)
             except BackendError as e:
                 if e.status in self.FALLBACK_STATUS and not is_last:
                     _log(f"{model} unavailable (HTTP {e.status}), trying {self.chain[i + 1]} ...")

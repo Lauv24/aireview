@@ -94,7 +94,9 @@ def build_parser() -> argparse.ArgumentParser:
               aireview --staged             review only staged changes (good before commit)
               aireview --base main          review your branch against main
               aireview --commit HEAD        review the last commit
-              aireview -b gemini            use the Gemini free tier instead of Ollama
+              aireview --fix                review, then apply fixes one by one (you approve each)
+              aireview --fix --yes          review and apply every proposed fix
+              aireview -b ollama            use a local Ollama model instead of Gemini
               aireview doctor               check that everything is set up
             """),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -118,6 +120,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="print findings as JSON")
     p.add_argument("--github-review", action="store_true",
                    help="inside GitHub Actions: review the pull request and post inline comments")
+    p.add_argument("--fix", action="store_true",
+                   help="after the review, propose a fix for each finding as a diff and apply the ones you accept")
+    p.add_argument("-y", "--yes", action="store_true", help="with --fix: apply every proposed fix without asking")
+    p.add_argument("--timeout", type=float, default=None, metavar="SECONDS",
+                   help="seconds to wait for each model response (default: 60, 90 for the last Gemini fallback)")
     p.add_argument("-C", dest="cwd", default=None, help="run as if started in this directory")
     p.add_argument("-V", "--version", action="version", version=f"aireview {__version__}")
     return p
@@ -130,6 +137,13 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_doctor(parser.parse_args(argv[1:]))
     args = parser.parse_args(argv)
     err = Style(_use_color(sys.stderr))
+
+    if args.fix and (args.json or args.github_review):
+        parser.error("--fix can't be combined with --json or --github-review")
+    if args.yes and not args.fix:
+        parser.error("--yes only makes sense with --fix")
+    if args.fix and not args.yes and not sys.stdin.isatty():
+        parser.error("--fix asks before each change; in a non-interactive shell add --yes")
 
     mode, ref = "working", None
     if args.staged:
@@ -172,6 +186,7 @@ def main(argv: list[str] | None = None) -> int:
     except BackendError as e:
         print(err("31", f"error: {e}"), file=sys.stderr)
         return 2
+    backend.timeout = args.timeout
 
     def progress(i, n, chunk):
         if not args.json:
@@ -204,6 +219,29 @@ def main(argv: list[str] | None = None) -> int:
                 fh.write(step_summary(result.findings, backend.model))
         except OSError:
             pass
+
+    if args.fix and result.findings:
+        from .diff import run_git
+        from .fix import run_fix
+        out_style = Style(_use_color(sys.stdout))
+        print(out_style("1", "\nProposing fixes ..."))
+        try:
+            root = run_git(["rev-parse", "--show-toplevel"], args.cwd).strip()
+            fix_report = run_fix(result.findings, backend, root, mode, ref,
+                                 style=out_style, yes=args.yes)
+        except BackendError as e:
+            print(err("31", f"error: {e}"), file=sys.stderr)
+            return 2
+        except (KeyboardInterrupt, EOFError):
+            print("\ncancelled; files already written stay changed (see `git diff`)", file=sys.stderr)
+            return 130
+        for note in fix_report.notes:
+            print(out_style("2", f"note: {note}"))
+        if fix_report.applied:
+            print(out_style("1;32", f"\nApplied {fix_report.applied} fix(es) in {len(fix_report.files)} file(s)."),
+                  "Review them with `git diff` and undo any with `git checkout -p`.")
+        else:
+            print("\nNo fixes applied.")
 
     if gh is not None:
         from .github import GitHubError
