@@ -115,29 +115,93 @@ class OllamaBackend(Backend):
         return f"Ollama at {self.host}, model {self.model} ready"
 
 
-class GroqBackend(Backend):
-    name = "groq"
-    default_model = "llama-3.3-70b-versatile"
-    url = "https://api.groq.com/openai/v1/chat/completions"
+class OpenAICompatBackend(Backend):
+    """Any server that speaks the OpenAI chat-completions API: OmniRoute, OpenRouter,
+    LM Studio, vLLM ... Set OPENAI_BASE_URL (e.g. http://localhost:20128/v1) and,
+    if the server needs one, OPENAI_API_KEY."""
 
-    def _key(self) -> str:
-        key = os.environ.get("GROQ_API_KEY")
-        if not key:
-            raise BackendError("GROQ_API_KEY is not set. Get a free key at https://console.groq.com/keys")
-        return key
+    name = "openai"
+    default_model = "auto"
+    url_env = "OPENAI_BASE_URL"
+    default_url: str | None = None
+    key_env = "OPENAI_API_KEY"
+    key_required = False
+    key_help = ""
+    json_mode = False           # not every routed model supports response_format
+    not_running_help = ""
+
+    def base_url(self) -> str:
+        url = (os.environ.get(self.url_env) or self.default_url or "").rstrip("/")
+        if not url:
+            raise BackendError(f"{self.url_env} is not set (e.g. http://localhost:20128/v1)")
+        return url
+
+    def _headers(self) -> dict:
+        key = os.environ.get(self.key_env)
+        if not key and self.key_required:
+            raise BackendError(f"{self.key_env} is not set. {self.key_help}".strip())
+        return {"Authorization": f"Bearer {key}"} if key else {}
 
     def complete(self, system: str, user: str) -> str:
-        out = _post_json(self.url, {
+        body = {
             "model": self.model,
             "messages": [{"role": "system", "content": system},
                          {"role": "user", "content": user}],
             "temperature": 0.1,
-            "response_format": {"type": "json_object"},
-        }, headers={"Authorization": f"Bearer {self._key()}"}, timeout=self.timeout or 120)
-        return out["choices"][0]["message"]["content"]
+        }
+        if self.json_mode:
+            body["response_format"] = {"type": "json_object"}
+        try:
+            out = _post_json(f"{self.base_url()}/chat/completions", body,
+                             headers=self._headers(), timeout=self.timeout or 120)
+        except BackendError as e:
+            if "Could not reach" in str(e) and self.not_running_help:
+                raise BackendError(f"{e}\n{self.not_running_help}", e.status) from e
+            raise
+        try:
+            return out["choices"][0]["message"]["content"] or ""
+        except (KeyError, IndexError, TypeError) as e:
+            raise BackendError(f"Unexpected response from {self.name}: {json.dumps(out)[:300]}") from e
 
     def check(self) -> str:
-        self._key()
+        url = self.base_url()
+        req = urllib.request.Request(f"{url}/models", headers={"User-Agent": "aireview", **self._headers()})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                models = json.loads(resp.read().decode("utf-8")).get("data", [])
+        except urllib.error.HTTPError as e:
+            raise BackendError(f"{url} answered HTTP {e.code}; check {self.key_env}") from e
+        except Exception as e:
+            raise BackendError(f"{url} not reachable ({e}). {self.not_running_help}".strip()) from e
+        return f"{url} up, {len(models)} model(s) available, using '{self.model}'"
+
+
+class FreeLLMAPIBackend(OpenAICompatBackend):
+    """FreeLLMAPI (https://github.com/tashfeenahmed/freellmapi): pools the free tiers of many
+    providers behind one local address and switches provider when one runs out."""
+
+    name = "freellmapi"
+    default_model = "auto"
+    url_env = "FREELLMAPI_URL"
+    default_url = "http://localhost:3001/v1"
+    key_env = "FREELLMAPI_KEY"
+    key_required = True
+    key_help = "Copy the unified key (starts with freellmapi-) from the app's Keys page."
+    not_running_help = "Is FreeLLMAPI running? Start the desktop app (it lives in the system tray)."
+
+
+class GroqBackend(OpenAICompatBackend):
+    name = "groq"
+    default_model = "llama-3.3-70b-versatile"
+    url_env = "GROQ_BASE_URL"
+    default_url = "https://api.groq.com/openai/v1"
+    key_env = "GROQ_API_KEY"
+    key_required = True
+    key_help = "Get a free key at https://console.groq.com/keys"
+    json_mode = True
+
+    def check(self) -> str:
+        self._headers()
         return f"GROQ_API_KEY set, model {self.model}"
 
 
@@ -212,18 +276,81 @@ class GeminiBackend(Backend):
 BACKENDS = {b.name: b for b in (GeminiBackend, OllamaBackend, GroqBackend)}
 
 
+class ChainBackend(Backend):
+    """Several backends in order, e.g. "gemini,freellmapi": when one fails (busy, out of
+    quota, not running, no key), the next one takes over, and it stays on the one that worked."""
+
+    def __init__(self, backends: list[Backend]):
+        self.backends = backends
+        self.active = 0
+        self._timeout: float | None = None
+
+    @property
+    def name(self) -> str:  # type: ignore[override]
+        return self.backends[self.active].name
+
+    @property
+    def model(self) -> str:  # type: ignore[override]
+        return self.backends[self.active].model
+
+    @property
+    def timeout(self) -> float | None:  # type: ignore[override]
+        return self._timeout
+
+    @timeout.setter
+    def timeout(self, value: float | None) -> None:
+        self._timeout = value
+        for b in self.backends:
+            b.timeout = value
+
+    def complete(self, system: str, user: str) -> str:
+        for i in range(self.active, len(self.backends)):
+            b = self.backends[i]
+            try:
+                reply = b.complete(system, user)
+            except BackendError as e:
+                if i == len(self.backends) - 1:
+                    raise
+                reason = str(e).splitlines()[0][:120]
+                _log(f"{b.name} failed ({reason}); switching to {self.backends[i + 1].name} ...")
+                continue
+            self.active = i
+            return reply
+        raise AssertionError("unreachable")
+
+    def check(self) -> str:
+        return " -> ".join(b.name for b in self.backends)
+
+
+BACKENDS = {b.name: b for b in (GeminiBackend, FreeLLMAPIBackend, OllamaBackend,
+                                GroqBackend, OpenAICompatBackend)}
+
+
 def default_backend() -> str:
-    """$AIREVIEW_BACKEND if set, else Gemini when a key exists, else local Ollama."""
+    """$AIREVIEW_BACKEND if set; else Gemini when its key exists (with FreeLLMAPI as a
+    fallback when that key exists too); else FreeLLMAPI; else local Ollama."""
     env = os.environ.get("AIREVIEW_BACKEND")
     if env:
         return env
-    if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
+    has_gemini = bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"))
+    has_free = bool(os.environ.get("FREELLMAPI_KEY"))
+    if has_gemini and has_free:
+        return "gemini,freellmapi"
+    if has_gemini:
         return "gemini"
+    if has_free:
+        return "freellmapi"
     return "ollama"
 
 
 def make_backend(name: str, model: str | None = None) -> Backend:
-    try:
-        return BACKENDS[name](model)
-    except KeyError:
-        raise BackendError(f"Unknown backend '{name}'. Choose from: {', '.join(BACKENDS)}") from None
+    """A backend by name, or a fallback chain like "gemini,freellmapi".
+    In a chain, `model` applies to the first backend only."""
+    names = [n.strip() for n in name.split(",") if n.strip()]
+    unknown = [n for n in names if n not in BACKENDS]
+    if not names or unknown:
+        raise BackendError(f"Unknown backend '{', '.join(unknown) or name}'. "
+                           f"Choose from: {', '.join(BACKENDS)} (or several, comma-separated)")
+    if len(names) == 1:
+        return BACKENDS[names[0]](model)
+    return ChainBackend([BACKENDS[n](model if i == 0 else None) for i, n in enumerate(names)])

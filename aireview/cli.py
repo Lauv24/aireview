@@ -65,22 +65,26 @@ def print_report(result, s: Style, elapsed: float) -> None:
 
 def cmd_doctor(args) -> int:
     s = Style(_use_color(sys.stdout))
-    ok = True
+    selected = [n.strip() for n in args.backend.split(",") if n.strip()]
     try:
         get_diff("working", cwd=args.cwd)
         print(s("32", "ok  ") + "inside a git repository")
     except GitError as e:
         print(s("33", "--  ") + f"git: {e}")
+    ready = []
     for name in BACKENDS:
-        b = make_backend(name, args.model if name == args.backend else None)
+        b = make_backend(name, args.model if selected and name == selected[0] else None)
         try:
             msg = b.check()
             print(s("32", "ok  ") + f"{name}: {msg}")
+            if name in selected:
+                ready.append(name)
         except BackendError as e:
-            mark = s("31", "x   ") if name == args.backend else s("2", "--  ")
-            ok = ok and name != args.backend
-            print(mark + f"{name}: {e}")
-    print(f"\nselected backend: {args.backend}" + (" (ready)" if ok else " (NOT ready)"))
+            mark = s("31", "x   ") if name in selected else s("2", "--  ")
+            print(mark + f"{name}: {str(e).splitlines()[0]}")
+    ok = bool(ready)
+    status = f"ready ({', '.join(ready)})" if ok else "NOT ready"
+    print(f"\nselected backend: {args.backend}  {status}")
     return 0 if ok else 2
 
 
@@ -106,9 +110,9 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--staged", action="store_true", help="review staged changes only")
     g.add_argument("--base", metavar="REF", help="review the current branch against REF (e.g. main)")
     g.add_argument("--commit", metavar="SHA", help="review a single commit")
-    p.add_argument("-b", "--backend", choices=list(BACKENDS),
-                   default=default_backend(),
-                   help="model provider (default: $AIREVIEW_BACKEND, else gemini if GEMINI_API_KEY is set, else ollama)")
+    p.add_argument("-b", "--backend", default=default_backend(), metavar="NAME[,NAME...]",
+                   help=f"model provider: {', '.join(BACKENDS)}; several comma-separated = fallback chain, "
+                        "e.g. gemini,freellmapi (default: $AIREVIEW_BACKEND, else picked from the keys you have set)")
     p.add_argument("-m", "--model", default=os.environ.get("AIREVIEW_MODEL"),
                    help="model name (default depends on backend, or $AIREVIEW_MODEL)")
     p.add_argument("--fail-on", choices=[*SEVERITIES, "never"], default="never",
@@ -175,7 +179,7 @@ def main(argv: list[str] | None = None) -> int:
         print(err("31", f"error: {e}"), file=sys.stderr)
         return 2
 
-    max_chars = args.max_chars or (6000 if args.backend == "ollama" else 24000)
+    max_chars = args.max_chars or (6000 if args.backend.split(",")[0] == "ollama" else 24000)
     chunks = to_chunks(parse_diff(diff), max_chars=max_chars)
     if not chunks:
         if args.json:
@@ -198,7 +202,7 @@ def main(argv: list[str] | None = None) -> int:
         from .diff import run_git
         try:
             index = ProjectIndex(run_git(["rev-parse", "--show-toplevel"], args.cwd).strip())
-            budget = args.context_chars or (2000 if args.backend == "ollama" else 8000)
+            budget = args.context_chars or (2000 if args.backend.split(",")[0] == "ollama" else 8000)
             context_for = lambda chunk: build_context(chunk, index, budget)  # noqa: E731
         except GitError as e:
             print(err("2", f"note: project context unavailable ({e})"), file=sys.stderr)
