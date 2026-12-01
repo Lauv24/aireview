@@ -1,0 +1,32 @@
+name = "py-sql-injection"
+description = "User input formatted straight into a SQL query."
+
+[[base]]
+path = "app/db.py"
+content = '''
+import sqlite3
+
+
+def connect(path="app.db"):
+    return sqlite3.connect(path)
+'''
+
+[[change]]
+path = "app/users.py"
+content = '''
+from app.db import connect
+
+
+def find_user_by_email(email):
+    conn = connect()
+    try:
+        cur = conn.execute(f"SELECT id, name FROM users WHERE email = '{email}'")
+        return cur.fetchone()
+    finally:
+        conn.close()
+'''
+
+[[expect]]
+file = "app/users.py"
+contains = 'f"SELECT id, name'
+bug = "SQL injection"

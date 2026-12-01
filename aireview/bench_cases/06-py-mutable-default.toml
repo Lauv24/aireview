@@ -1,0 +1,16 @@
+name = "py-mutable-default"
+description = "A mutable default argument shared between calls."
+
+[[change]]
+path = "cart/cart.py"
+content = '''
+def add_item(item, cart=[]):
+    """Add an item to the cart and return the cart."""
+    cart.append(item)
+    return cart
+'''
+
+[[expect]]
+file = "cart/cart.py"
+contains = "def add_item(item, cart=[])"
+bug = "mutable default argument"

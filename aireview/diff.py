@@ -17,6 +17,7 @@ DEFAULT_IGNORES = [
     "*.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "poetry.lock",
     "*.min.js", "*.min.css", "*.map", "*.svg", "*.png", "*.jpg", "*.jpeg", "*.gif",
     "*.ico", "*.pdf", "*.woff", "*.woff2", "*.ttf", "dist/*", "build/*",
+    ".aireview.toml", "aireview.toml",  # our own settings: nothing to review
 ]
 
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")

@@ -1,0 +1,18 @@
+name = "js-xss"
+description = "User-written text inserted as HTML."
+
+[[change]]
+path = "web/comments.js"
+content = '''
+export function renderComment(container, comment) {
+  const div = document.createElement("div");
+  div.className = "comment";
+  div.innerHTML = "<b>" + comment.author + "</b>: " + comment.text;
+  container.appendChild(div);
+}
+'''
+
+[[expect]]
+file = "web/comments.js"
+contains = "div.innerHTML"
+bug = "XSS via innerHTML"

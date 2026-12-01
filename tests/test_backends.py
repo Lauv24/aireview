@@ -142,10 +142,11 @@ class ChainTests(unittest.TestCase):
 
     def test_default_backend_from_keys(self):
         cases = [
-            ({"GEMINI_API_KEY": "k", "FREELLMAPI_KEY": "f", "OMNIROUTE_API_KEY": "o"}, "gemini,freellmapi,omniroute"),
+            ({"GEMINI_API_KEY": "k", "FREELLMAPI_KEY": "f", "OMNIROUTE_API_KEY": "o"},
+             "gemini,freellmapi,omniroute,gemini-lite"),
             ({"FREELLMAPI_KEY": "f", "OMNIROUTE_API_KEY": "o"}, "freellmapi,omniroute"),
-            ({"GEMINI_API_KEY": "k", "FREELLMAPI_KEY": "f"}, "gemini,freellmapi"),
-            ({"GEMINI_API_KEY": "k"}, "gemini"),
+            ({"GEMINI_API_KEY": "k", "FREELLMAPI_KEY": "f"}, "gemini,freellmapi,gemini-lite"),
+            ({"GEMINI_API_KEY": "k"}, "gemini,gemini-lite"),
             ({"FREELLMAPI_KEY": "f"}, "freellmapi"),
             ({}, "ollama"),
             ({"AIREVIEW_BACKEND": "groq", "GEMINI_API_KEY": "k"}, "groq"),

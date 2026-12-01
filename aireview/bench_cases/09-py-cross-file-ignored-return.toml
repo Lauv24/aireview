@@ -1,0 +1,35 @@
+name = "py-cross-file-ignored-return"
+description = "A failure return value from another file's method is ignored."
+cross_file = true
+
+[[base]]
+path = "wallet.py"
+content = '''
+class Wallet:
+    def __init__(self, balance_cents=0):
+        self.balance_cents = balance_cents
+
+    def withdraw(self, amount_cents):
+        """Take money out. Returns False (and changes nothing) if the balance is too low."""
+        if amount_cents > self.balance_cents:
+            return False
+        self.balance_cents -= amount_cents
+        return True
+'''
+
+[[change]]
+path = "shop/purchase.py"
+content = '''
+from wallet import Wallet
+
+
+def buy(wallet: Wallet, item, inventory):
+    wallet.withdraw(item.price_cents)
+    inventory.remove(item)
+    return f"You bought {item.name}!"
+'''
+
+[[expect]]
+file = "shop/purchase.py"
+contains = "wallet.withdraw(item.price_cents)"
+bug = "failed withdrawal ignored"

@@ -1,18 +1,44 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "aireview"
-version = "1.4.0"
-description = "Free AI code review for your git changes, in the terminal (Ollama, Gemini or Groq)."
+name = "aireview-cli"
+version = "2.0.0"
+description = "Free AI code review for your git changes: terminal, pull requests, fixes, team rules and benchmarks. Gemini, FreeLLMAPI, OmniRoute or Ollama."
 readme = "README.md"
-requires-python = ">=3.10"
-license = { text = "MIT" }
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Lauv24" }]
+keywords = ["code review", "ai", "llm", "gemini", "ollama", "git", "github-actions", "static analysis", "cli"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Version Control :: Git",
+]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/Lauv24/aireview"
+Source = "https://github.com/Lauv24/aireview"
+Issues = "https://github.com/Lauv24/aireview/issues"
+Changelog = "https://github.com/Lauv24/aireview/releases"
 
 [project.scripts]
 aireview = "aireview.cli:main"
 
 [tool.setuptools]
 packages = ["aireview"]
+include-package-data = true
+
+[tool.setuptools.package-data]
+aireview = ["bench_cases/*.toml"]

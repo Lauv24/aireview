@@ -11,6 +11,7 @@ import http.client
 import json
 import os
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -21,6 +22,8 @@ class BackendError(Exception):
         super().__init__(message)
         self.status = status
 
+
+_STATE_LOCK = threading.Lock()  # guards model/chain switching when files are reviewed in parallel
 
 RETRY_STATUS = {429, 500, 502, 503, 504}  # rate limited or temporarily busy
 RETRY_WAITS = (3, 8, 20)                  # seconds between attempts
@@ -257,13 +260,13 @@ class GeminiBackend(Backend):
 
     name = "gemini"
     # Best first. Pro / Gemini 4 models have no free quota, so they are not in the chain.
+    # The Flash-Lite models are a separate backend ("gemini-lite"): the benchmark showed they
+    # miss bugs the full models and the free routers catch, so they are tried last.
     FREE_CHAIN = (
         "gemini-3.8-flash",
         "gemini-3.7-flash",
         "gemini-3.5-flash",
         "gemini-flash-latest",
-        "gemini-3.5-flash-lite",
-        "gemini-flash-lite-latest",
     )
     default_model = FREE_CHAIN[0]
     FALLBACK_STATUS = {404, 408, 429, 500, 502, 503, 504}  # 408 = our own timeout
@@ -292,8 +295,9 @@ class GeminiBackend(Backend):
 
     def complete(self, system: str, user: str) -> str:
         last: BackendError | None = None
-        for i, model in enumerate(self.chain):
-            is_last = i == len(self.chain) - 1
+        chain = list(self.chain)  # snapshot: other threads may shorten self.chain meanwhile
+        for i, model in enumerate(chain):
+            is_last = i == len(chain) - 1
             try:
                 # With fallbacks left, retry once quickly and give up on a hung model sooner;
                 # the last model in the chain gets full patience.
@@ -303,13 +307,15 @@ class GeminiBackend(Backend):
                     reply = self._call(model, system, user, (3,), timeout=self.timeout or 60)
             except BackendError as e:
                 if e.status in self.FALLBACK_STATUS and not is_last:
-                    _log(f"{model} unavailable (HTTP {e.status}), trying {self.chain[i + 1]} ...")
+                    _log(f"{model} unavailable (HTTP {e.status}), trying {chain[i + 1]} ...")
                     last = e
                     continue
                 raise
-            if i:  # stick with the model that worked for the remaining chunks
-                self.chain = self.chain[i:]
-            self.model = model
+            with _STATE_LOCK:
+                # stick with the model that worked for the remaining chunks (only ever step down)
+                if model in self.chain and self.chain.index(model) > 0:
+                    self.chain = self.chain[self.chain.index(model):]
+                self.model = model
             return reply
         raise last or BackendError("no Gemini model available")
 
@@ -318,7 +324,13 @@ class GeminiBackend(Backend):
         return f"GEMINI_API_KEY set, models: {' -> '.join(self.chain)}"
 
 
-BACKENDS = {b.name: b for b in (GeminiBackend, OllamaBackend, GroqBackend)}
+class GeminiLiteBackend(GeminiBackend):
+    """Gemini Flash-Lite models: fast and usually available, but they catch fewer bugs.
+    Used as the last resort in the default chain."""
+
+    name = "gemini-lite"
+    FREE_CHAIN = ("gemini-3.5-flash-lite", "gemini-flash-lite-latest")
+    default_model = FREE_CHAIN[0]
 
 
 class ChainBackend(Backend):
@@ -359,7 +371,8 @@ class ChainBackend(Backend):
                 reason = str(e).splitlines()[0][:120]
                 _log(f"{b.name} failed ({reason}); switching to {self.backends[i + 1].name} ...")
                 continue
-            self.active = i
+            with _STATE_LOCK:
+                self.active = max(self.active, i)  # only ever step down the chain
             return reply
         raise AssertionError("unreachable")
 
@@ -367,23 +380,26 @@ class ChainBackend(Backend):
         return " -> ".join(b.name for b in self.backends)
 
 
-BACKENDS = {b.name: b for b in (GeminiBackend, FreeLLMAPIBackend, OmniRouteBackend,
+BACKENDS = {b.name: b for b in (GeminiBackend, GeminiLiteBackend, FreeLLMAPIBackend, OmniRouteBackend,
                                 OllamaBackend, GroqBackend, OpenAICompatBackend)}
 
 
 def default_backend() -> str:
-    """$AIREVIEW_BACKEND if set; else every keyed free backend in order
-    gemini -> freellmapi -> omniroute (as a fallback chain); else local Ollama."""
+    """$AIREVIEW_BACKEND if set; else every keyed free backend as a fallback chain:
+    gemini -> freellmapi -> omniroute -> gemini-lite; else local Ollama."""
     env = os.environ.get("AIREVIEW_BACKEND")
     if env:
         return env
+    has_gemini = bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"))
     chain = []
-    if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
+    if has_gemini:
         chain.append("gemini")
     if os.environ.get("FREELLMAPI_KEY"):
         chain.append("freellmapi")
     if os.environ.get("OMNIROUTE_API_KEY"):
         chain.append("omniroute")
+    if has_gemini:
+        chain.append("gemini-lite")
     return ",".join(chain) or "ollama"
 
 

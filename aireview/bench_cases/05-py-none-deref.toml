@@ -1,0 +1,30 @@
+name = "py-none-deref"
+description = "A lookup that can return None is used without a check (the None is documented in another file)."
+cross_file = true
+
+[[base]]
+path = "accounts/store.py"
+content = '''
+_USERS = {}
+
+
+def get_user(user_id):
+    """Return the user dict, or None if there is no such user."""
+    return _USERS.get(user_id)
+'''
+
+[[change]]
+path = "accounts/profile.py"
+content = '''
+from accounts.store import get_user
+
+
+def display_name(user_id):
+    user = get_user(user_id)
+    return user["first_name"] + " " + user["last_name"]
+'''
+
+[[expect]]
+file = "accounts/profile.py"
+contains = 'return user["first_name"]'
+bug = "None not handled"
