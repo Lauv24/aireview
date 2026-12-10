@@ -14,10 +14,10 @@ aireview reads your diff, gives the model the code your changes depend on, and r
 - **Fixes what it finds:** `--fix` shows each fix as a diff and applies the ones you accept.
 - **Your team's rules:** write rules in plain language in `.aireview.toml`; violations are reported as findings.
 - **Reviews pull requests:** a GitHub Action comments on the exact changed lines.
-  👉 **[See it on a live pull request](https://github.com/Lauv24/aireview/pull/2)**
+  **[See it on a live pull request](https://github.com/Lauv24/aireview/pull/2)**
 - **Free and resilient:** Gemini's free tier, the FreeLLMAPI and OmniRoute free-model routers, or local Ollama, chained so a busy model never stops a review.
 - **Fast:** files are reviewed in parallel, and unchanged results come from a local cache.
-- **Reports:** terminal, JSON, SARIF (GitHub's Security tab) and a standalone HTML page.
+- **Reports:** terminal, JSON, SARIF (GitHub's Security tab) and a standalone HTML report ([below](#html-report)).
 - **Zero dependencies:** pure Python standard library (3.11+).
 
 ## Real output
@@ -30,19 +30,30 @@ using .aireview.toml (2 team rule(s))
 [3/3] reviewing shop/orders.py with gemini:gemini-3.8-flash ...
 
 shop/cart.py
-  [x HIGH] line 2  Rule: Money is stored as integer cents, never as floats
-      The function initializes 'total' as a float and multiplies floating-point prices,
-      violating the rule that money must be stored as integer cents to avoid rounding errors.
-  [! MEDIUM] line 5  Rule: Use the logging module for output in application code, never print()
-      Fix: Replace print("cart total", total) with logger.info("cart total: %s", total).
+  [HIGH] line 2    Rule: Money is stored as integer cents, never as floats
+           The function initializes 'total' as a float and multiplies floating-point prices,
+           violating the rule that money must be stored as integer cents to avoid rounding errors.
+  [MED]  line 5    Rule: Use the logging module for output in application code, never print()
+           fix  Replace print("cart total", total) with logger.info("cart total: %s", total).
 
 shop/orders.py
-  [x HIGH] line 6  SQL Injection vulnerability
-      The customer parameter is interpolated into the SQL string, allowing arbitrary SQL.
-      Fix: conn.execute("SELECT COUNT(*) FROM orders WHERE customer = ?", (customer,))
+  [HIGH] line 6    SQL Injection vulnerability
+           The customer parameter is interpolated into the SQL string, allowing arbitrary SQL.
+           fix  conn.execute("SELECT COUNT(*) FROM orders WHERE customer = ?", (customer,))
 ```
 
+In a colour terminal the tags are coloured: coral for high, amber for medium, teal for low.
+
 Running it again on the same changes takes 0.0 s: every result comes from the cache.
+
+### HTML report
+
+`aireview --html report.html` saves one self-contained page. It replays the review as an inspection line:
+each changed file rides through diff, chunks, model and findings, then every flagged line is highlighted
+in its file with a numbered note and the suggested fix. It works offline (the two web fonts are optional),
+has a dark mode, and respects reduced-motion settings.
+
+![aireview HTML report](docs/html-report.png)
 
 ## Install
 

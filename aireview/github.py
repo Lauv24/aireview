@@ -14,7 +14,8 @@ from .review import SEVERITIES, Finding
 
 MARKER = "<!-- aireview:{key} -->"
 MARKER_RE = re.compile(r"<!-- aireview:([0-9a-f]{12}) -->")
-SEV_EMOJI = {"high": "🔴", "medium": "🟠", "low": "🔵"}
+# GitHub Markdown alert box per severity: red, yellow and blue, with GitHub's own icons
+SEV_ALERT = {"high": "CAUTION", "medium": "WARNING", "low": "NOTE"}
 
 
 class GitHubError(Exception):
@@ -51,15 +52,18 @@ def finding_key(f: Finding) -> str:
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
 
+def _quote(text: str) -> str:
+    return "\n".join("> " + line if line else ">" for line in text.splitlines())
+
+
 def format_comment(f: Finding) -> str:
-    parts = [f"{SEV_EMOJI[f.severity]} **{f.severity.upper()}: {f.title}**"]
-    if f.explanation:
-        parts.append(f.explanation)
+    head = f"[!{SEV_ALERT[f.severity]}]\n**{f.severity.capitalize()} · {f.title}**"
+    parts = [_quote(head + (f"\n{f.explanation}" if f.explanation else ""))]
     if f.suggestion:
         fix = f.suggestion
         if "\n" in fix or any(c in fix for c in "()=;{}"):
             fix = f"```\n{fix.strip()}\n```"
-        parts.append(f"**Suggested fix:**\n{fix}")
+        parts.append(f"**Suggested fix**\n{fix}")
     parts.append(MARKER.format(key=finding_key(f)))
     return "\n\n".join(parts)
 
@@ -67,18 +71,18 @@ def format_comment(f: Finding) -> str:
 def format_summary(findings: list[Finding], model: str, unplaced: list[Finding],
                    errors: list[str]) -> str:
     if not findings:
-        head = f"✅ **aireview** found no problems in this pull request. _(model: `{model}`)_"
+        head = f"**aireview** found no problems in this pull request. Model: `{model}`."
     else:
         counts = ", ".join(f"{sum(1 for f in findings if f.severity == s)} {s}"
                            for s in SEVERITIES if any(f.severity == s for f in findings))
-        head = f"🤖 **aireview** found {len(findings)} issue(s): {counts}. _(model: `{model}`)_"
+        head = f"**aireview** found {len(findings)} problem(s): {counts}. Model: `{model}`."
     lines = [head]
     if unplaced:
         lines.append("\nThese could not be attached to a specific line:")
         for f in unplaced:
-            lines.append(f"- {SEV_EMOJI[f.severity]} `{f.file}`: **{f.title}**. {f.explanation}".rstrip())
+            lines.append(f"- **{f.severity.upper()}** `{f.file}`: **{f.title}**. {f.explanation}".rstrip())
     for e in errors:
-        lines.append(f"\n⚠️ {e}")
+        lines.append("\n" + _quote(f"[!WARNING]\n{e}"))
     return "\n".join(lines)
 
 
@@ -86,11 +90,11 @@ def step_summary(findings: list[Finding], model: str) -> str:
     """Markdown table for the Actions run page ($GITHUB_STEP_SUMMARY)."""
     out = [f"## aireview ({model})", ""]
     if not findings:
-        return "\n".join(out + ["No problems found. ✅"]) + "\n"
+        return "\n".join(out + ["No problems found."]) + "\n"
     out += ["| Severity | File | Line | Issue |", "|---|---|---|---|"]
     for f in findings:
         title = f.title.replace("|", "\\|")
-        out.append(f"| {SEV_EMOJI[f.severity]} {f.severity} | `{f.file}` | {f.line or '?'} | {title} |")
+        out.append(f"| **{f.severity.upper()}** | `{f.file}` | {f.line or '?'} | {title} |")
     return "\n".join(out) + "\n"
 
 

@@ -34,8 +34,9 @@ class Style:
         return f"\033[{code}m{text}\033[0m" if self.on and code else text
 
 
-SEV_STYLE = {"high": "1;31", "medium": "1;33", "low": "1;36"}
-SEV_ICON = {"high": "x", "medium": "!", "low": "i"}
+# Severity tags are highlighter blocks: black text on pink, yellow or light blue (256-colour ANSI).
+SEV_STYLE = {"high": "1;38;5;203", "medium": "1;38;5;178", "low": "1;38;5;37"}   # coral, amber, teal
+SEV_SHORT = {"high": "HIGH", "medium": "MED", "low": "LOW"}
 _print_lock = threading.Lock()
 
 
@@ -44,30 +45,36 @@ def eprint(text: str) -> None:
         print(text, file=sys.stderr, flush=True)
 
 
+def sev_tag(s: Style, sev: str, text: str | None = None) -> str:
+    """` HIGH ` in its severity colour when colour is on, `[HIGH]` when it is off."""
+    text = text or SEV_SHORT[sev]
+    return s(SEV_STYLE[sev], f" {text} ") if s.on else f"[{text.strip()}]".ljust(len(text) + 2)
+
+
 def print_report(result, s: Style, elapsed: float, cached: int = 0) -> None:
     out = sys.stdout
-    stats = f"({result.chunks} chunk(s), {elapsed:.1f}s" + (f", {cached} from cache" if cached else "") + ")"
+    files = len(dict.fromkeys(f.file for f in result.findings))
+    stats = f"{result.chunks} chunk(s)" + (f", {cached} from cache" if cached else "") + f", {elapsed:.1f}s"
     if not result.findings:
-        out.write(s("1;32", "No problems found.") + f"  {stats}\n")
+        out.write(s("1;32", "No problems found.") + "  " + s("2", f"({stats})") + "\n")
     current = None
     for f in result.findings:
         if f.file != current:
             current = f.file
             out.write("\n" + s("1;4", f.file) + "\n")
         loc = f"line {f.line}" if f.line else "line ?"
-        tag = s(SEV_STYLE[f.severity], f"[{SEV_ICON[f.severity]} {f.severity.upper()}]")
-        out.write(f"  {tag} {s('2', loc)}  {s('1', f.title)}\n")
-        for para, label in ((f.explanation, ""), (f.suggestion, "Fix: ")):
+        out.write(f"  {sev_tag(s, f.severity, SEV_SHORT[f.severity].ljust(4))} {s('2', f'{loc:<8}')}  {s('1', f.title)}\n")
+        for para, label in ((f.explanation, ""), (f.suggestion, "fix  ")):
             if para:
-                body = textwrap.indent(textwrap.fill(label + para, width=88, replace_whitespace=False), "      ") \
-                    if "\n" not in para else textwrap.indent(label + para, "      ")
+                body = textwrap.indent(textwrap.fill(label + para, width=86, replace_whitespace=False), "           ") \
+                    if "\n" not in para else textwrap.indent(label + para, "           ")
                 out.write((s("32", body) if label else body) + "\n")
     for e in result.errors:
         out.write(s("2", f"\nwarning: {e}") + "\n")
     if result.findings:
         counts = {sev: sum(1 for f in result.findings if f.severity == sev) for sev in SEVERITIES}
-        summary = ", ".join(s(SEV_STYLE[k], f"{v} {k}") for k, v in counts.items() if v)
-        out.write(f"\n{len(result.findings)} finding(s): {summary}  {stats}\n")
+        tags = " ".join(sev_tag(s, k, f"{v} {SEV_SHORT[k].lower()}") for k, v in counts.items() if v)
+        out.write(f"\n{len(result.findings)} to fix  {tags}  " + s("2", f"({files} file(s), {stats})") + "\n")
 
 
 # ---------- settings: flag > environment > .aireview.toml > default ----------
@@ -422,7 +429,10 @@ def main(argv: list[str] | None = None) -> int:
         if path:
             try:
                 if writer is write_html:
-                    writer(path, result.findings, backend.model, result.errors)
+                    source = (f"PR #{pr.number}" if pr else {"working": "working tree", "staged": "--staged"}.get(mode)
+                              or f"--{mode} {ref}")
+                    writer(path, result.findings, backend.model, result.errors, chunks=chunks, elapsed=elapsed,
+                           cached=cache.hits if cache else 0, rules=len(args.rules or []), source=source)
                 else:
                     writer(path, result.findings, backend.model)
                 eprint(err("2", f"{what} written to {path}"))

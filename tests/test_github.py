@@ -51,7 +51,8 @@ class GitHubTests(unittest.TestCase):
 
     def test_comment_has_marker_and_code_block(self):
         body = format_comment(F(3))
-        self.assertIn("🔴 **HIGH: SQL injection**", body)
+        self.assertTrue(body.startswith("> [!CAUTION]\n> **High · SQL injection**"), body)
+        self.assertIn("**Suggested fix**", body)
         self.assertIn("```\ndb.execute(q, (x,))\n```", body)
         self.assertIn(f"<!-- aireview:{finding_key(F(3))} -->", body)
 
@@ -94,8 +95,16 @@ class GitHubTests(unittest.TestCase):
 
     def test_step_summary_table(self):
         md = step_summary([F(3, title="a | b")], "m")
-        self.assertIn("| 🔴 high | `app.py` | 3 | a \\| b |", md)
+        self.assertIn("| **HIGH** | `app.py` | 3 | a \\| b |", md)
         self.assertIn("No problems found", step_summary([], "m"))
+
+    def test_no_emoji_in_anything_posted(self):
+        from aireview.github import format_summary
+        texts = [format_comment(F(3)), format_comment(F(4, "medium", "x")), format_comment(F(5, "low", "y")),
+                 format_summary([F(3), F(None, "low", "Vague")], "m", [F(None, "low", "Vague")], ["boom"]),
+                 format_summary([], "m", [], []), step_summary([F(3)], "m"), step_summary([], "m")]
+        for t in texts:
+            self.assertTrue(all(ord(c) < 0x2190 for c in t), t)
 
 
 if __name__ == "__main__":

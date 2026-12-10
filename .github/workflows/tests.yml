@@ -43,3 +43,4 @@ jobs:
           cd /tmp
           aireview --version
           python -c "from aireview.bench import load_cases; c = load_cases(); assert len(c) == 14, len(c); print(len(c), 'benchmark cases packaged')"
+          python -c "from aireview.report import to_html; h = to_html([]); assert 'function inspectFile(' in h and '--glass' in h; print('HTML report assets packaged')"

@@ -206,6 +206,49 @@ class ReportTests(unittest.TestCase):
         self.assertIn("prefers-color-scheme: dark", h)
         self.assertIn("No problems found", to_html([]))
 
+    def test_html_shows_flagged_code_from_the_diff(self):
+        diff = ("diff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -5,2 +5,4 @@\n"
+                " keep = 1\n stay = 2\n+q = 'x' + name\n+db.run(q)\n"
+                "diff --git a/src/ok.py b/src/ok.py\n--- a/src/ok.py\n+++ b/src/ok.py\n@@ -1 +1,2 @@\n x = 1\n+y = 2\n")
+        chunks = to_chunks(parse_diff(diff))
+        h = to_html(self.F[:1], "m", [], chunks=chunks, elapsed=1.5, cached=1, rules=2, source="--staged")
+        self.assertIn('data-nos="01"', h)                 # line 7 is highlighted and tagged 01
+        self.assertIn("db.run(q)", h)                     # code around it is shown
+        self.assertIn('<span class="where">line 7 · 01</span>', h)
+        self.assertIn('class="ln flag high"', h)          # the flagged line carries its severity
+        self.assertIn('class="spec sev-high"', h)         # src/a.py is examined as high
+        self.assertIn('<b>Clear</b><span>src/ok.py</span>', h)   # src/ok.py came back clear
+        self.assertIn("1 from cache", h)
+        self.assertIn("--staged", h)
+        self.assertIn("2 team rules applied", h)
+        self.assertIn("Treat the 1 high finding first.", h)
+        self.assertIn("The examination", h)
+        self.assertIn("function inspectFile(", h)         # motion script is embedded, no external files
+        self.assertNotIn("<script src", h)
+
+    def test_html_without_findings_or_chunks(self):
+        h = to_html([], "m")
+        self.assertNotIn('class="ring reveal', h)
+        self.assertIn('<span class="wd">No</span>', h)
+        h = to_html(self.F, "m")                          # old call style: findings only, no code windows
+        self.assertNotIn('class="ln ', h)
+        self.assertIn('<span class="where">line ? · 02</span>', h)
+
+    def test_terminal_tags(self):
+        import io
+        from aireview.cli import Style, print_report
+        from aireview.review import ReviewResult
+        result = ReviewResult([Finding("a.py", 2, "high", "Boom", "why", "fix it"),
+                               Finding("a.py", 5, "medium", "Meh")], [], 1)
+        for on, expect in ((False, ["  [HIGH] line 2", "  [MED]  line 5", "2 to fix  [1 high] [1 med]"]),
+                           (True, ["\033[1;38;5;203m HIGH \033[0m", "\033[1;38;5;178m MED  \033[0m"])):
+            out = io.StringIO()
+            with mock.patch("sys.stdout", out):
+                print_report(result, Style(on), 1.0)
+            for e in expect:
+                self.assertIn(e, out.getvalue())
+            self.assertTrue(out.getvalue().isascii())
+
 
 class ScriptedBackend(Backend):
     """Flags whatever line holds `marker`, plus an optional extra finding."""
