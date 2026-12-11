@@ -204,7 +204,9 @@ jobs:
 
 Findings are posted as one review with comments on the exact lines; re-runs only post lines that weren't commented
 on before, and the run summary gets a findings table. The repository's `.aireview.toml` (rules, ignores, severities)
-applies here too. Pull requests from forks are skipped because GitHub doesn't give them secrets.
+applies here too, read from the pull request's base branch: a pull request can't change the rules it is reviewed
+against, so a change to `.aireview.toml` takes effect once it is merged. Pull requests from forks are skipped because
+GitHub doesn't give them secrets.
 
 **Security tab (optional):** add `sarif-file: aireview.sarif` to the step above, `security-events: write` to the
 permissions, and after it:

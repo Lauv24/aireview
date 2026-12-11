@@ -86,19 +86,42 @@ def find_config(root: str | None) -> str | None:
     return None
 
 
-def load_config(root: str | None) -> Config:
+def load_config(root: str | None, ref: str | None = None) -> Config:
+    """Settings from the working tree, or with `ref` from that commit instead.
+
+    Pull request reviews pass the base commit: the PR's own copy of .aireview.toml is written
+    by the PR's author, who could otherwise ignore every file or add a rule that silences the
+    review. A changed config takes effect once it is merged."""
+    if ref is not None:
+        return _load_config_at(root, ref)
     path = find_config(root)
     if path is None:
         return Config()
+    with open(path, "rb") as fh:
+        return _parse(fh.read().decode("utf-8", "replace"), path)
+
+
+def _load_config_at(root: str | None, ref: str) -> Config:
+    from .diff import GitError, run_git
+    for name in CONFIG_NAMES:
+        try:
+            text = run_git(["show", f"{ref}:{name}"], cwd=root)
+        except GitError:
+            continue  # not in that commit (or the commit isn't fetched): try the next name
+        return _parse(text, f"{name} at {ref[:7]}")
+    return Config()
+
+
+def _parse(text: str, path: str) -> Config:
+    name = os.path.basename(path)
     try:
-        with open(path, "rb") as fh:
-            data = tomllib.load(fh)
+        data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as e:
-        raise ConfigError(f"{os.path.basename(path)} is not valid TOML: {e}") from e
+        raise ConfigError(f"{name} is not valid TOML: {e}") from e
     # allow the settings to live at the top level or inside an [aireview] table
     if isinstance(data.get("aireview"), dict):
         data = {**{k: v for k, v in data.items() if k != "aireview"}, **data["aireview"]}
-    return Config(path, validate(data, os.path.basename(path)))
+    return Config(path, validate(data, name))
 
 
 def validate(data: dict, name: str = ".aireview.toml") -> dict:

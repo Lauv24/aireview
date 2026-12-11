@@ -86,10 +86,11 @@ def _repo_root(cwd: str | None) -> str | None:
         return None
 
 
-def resolve_settings(args) -> None:
-    """Fill every unset option from the environment, then .aireview.toml, then defaults."""
+def resolve_settings(args, config_ref: str | None = None) -> None:
+    """Fill every unset option from the environment, then .aireview.toml, then defaults.
+    With `config_ref`, .aireview.toml is read from that commit (pull requests: the base)."""
     args.root = _repo_root(getattr(args, "cwd", None))
-    cfg = load_config(args.root)  # may raise ConfigError
+    cfg = load_config(args.root, config_ref)  # may raise ConfigError
     args.config_path = cfg.path
     args.backend = (args.backend or os.environ.get("AIREVIEW_BACKEND") or cfg.get("backend")
                     or default_backend())
@@ -333,8 +334,19 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--fix asks before each change; in a non-interactive shell add --yes")
     if args.jobs is not None and args.jobs < 1:
         parser.error("--jobs must be at least 1")
+
+    pr = gh = None
+    if args.github_review:
+        from .github import GitHubClient, GitHubError, load_pr_context
+        try:
+            pr = load_pr_context()
+            gh = GitHubClient()
+        except (GitHubError, OSError, KeyError, ValueError) as e:
+            eprint(err("31", f"error: {e}"))
+            return 2
     try:
-        resolve_settings(args)
+        # a pull request's own .aireview.toml is written by its author: use the base branch's
+        resolve_settings(args, config_ref=pr.base_sha if pr else None)
     except ConfigError as e:
         eprint(err("31", f"error: {e}"))
         return 2
@@ -346,16 +358,7 @@ def main(argv: list[str] | None = None) -> int:
         mode, ref = "base", args.base
     elif args.commit:
         mode, ref = "commit", args.commit
-
-    pr = gh = None
-    if args.github_review:
-        from .github import GitHubClient, GitHubError, load_pr_context
-        try:
-            pr = load_pr_context()
-            gh = GitHubClient()
-        except (GitHubError, OSError, KeyError, ValueError) as e:
-            eprint(err("31", f"error: {e}"))
-            return 2
+    if pr:
         mode, ref = "base", pr.base_sha
         eprint(f"Reviewing pull request #{pr.number} in {pr.repo} ({pr.base_sha[:7]}...{pr.head_sha[:7]})")
 

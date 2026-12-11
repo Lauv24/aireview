@@ -14,16 +14,27 @@ def F(line, sev="high", title="SQL injection", file="app.py"):
     return Finding(file, line, sev, title, "user input goes into SQL", "db.execute(q, (x,))")
 
 
+BOT = {"login": "github-actions[bot]", "type": "Bot"}
+
+
 class FakeGitHub(GitHubClient):
-    def __init__(self, existing=(), fail_inline=False):
+    """`existing` holds comment bodies posted by the Actions bot, or full {"body", "user"} dicts.
+    `login` is what /user returns (a personal token); None means the Actions token, which can't read it."""
+
+    def __init__(self, existing=(), fail_inline=False, login=None):
         super().__init__(token="t", api="https://api.example")
-        self.existing = list(existing)
+        self.existing = [c if isinstance(c, dict) else {"body": c, "user": BOT} for c in existing]
         self.fail_inline = fail_inline
+        self.login = login
         self.posts = []
 
     def request(self, method, path, body=None):
+        if method == "GET" and path == "/user":
+            if self.login is None:
+                raise GitHubError("GitHub API GET /user failed: HTTP 403 Resource not accessible by integration")
+            return {"login": self.login}
         if method == "GET":
-            return [{"body": b} for b in self.existing] if "page=1" in path else []
+            return self.existing if "page=1" in path else []
         if self.fail_inline and body["comments"]:
             raise GitHubError("GitHub API POST failed: HTTP 422 line must be part of the diff")
         self.posts.append((path, body))
