@@ -61,7 +61,7 @@ has a dark mode, and respects reduced-motion settings.
 pip install git+https://github.com/Lauv24/aireview
 ```
 
-The command is `aireview`. Pin a release with `pip install git+https://github.com/Lauv24/aireview@v2.0.0`.
+The command is `aireview`. Pin a release with `pip install git+https://github.com/Lauv24/aireview@v2.0.1`.
 To work on it: `git clone https://github.com/Lauv24/aireview && cd aireview && pip install -e .`
 
 ## Set up a model (free)
